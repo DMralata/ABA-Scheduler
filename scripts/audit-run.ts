@@ -316,7 +316,6 @@ async function main() {
   for (const proposal of result.proposals) {
     const client = clientMap.get(proposal.clientId)!;
     const provider = providerMap.get(proposal.providerId)!;
-    const label = `${client.lastName}, ${client.firstName} → ${provider.lastName}, ${provider.firstName}`;
 
     // Female requirement
     if (client.femaleProviderOnly && provider.gender.toLowerCase() !== "female") {
@@ -509,7 +508,7 @@ async function main() {
     clientDaysScheduled.get(pr.clientId)!.add(pr.dayOfWeek);
   }
 
-  let fullyCovered = 0, underServed = 0, noProvider = 0, expiringAuth = 0;
+  let fullyCovered = 0, expiringAuth = 0;
   const today = targetDateObj;
 
   for (const c of schedulerClients) {
@@ -528,13 +527,11 @@ async function main() {
 
     let status = "UNDER-SERVED";
     if (coverage >= 90) { status = "OPTIMAL"; fullyCovered++; }
-    else if (coverage < 70) { underServed++; }
 
     const flags: string[] = [];
     if (scheduledH === 0) {
       const reason = result.skipReasons[c.id];
       flags.push(reason ?? "Not scheduled — reason unknown");
-      noProvider++;
     } else if (result.skipReasons[c.id]) {
       flags.push(result.skipReasons[c.id]); // partial schedule warning
     }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useParams } from "next/navigation";
 import { ChevronRight, Loader2, Phone, Sparkles, X } from "lucide-react";
 
@@ -25,12 +25,15 @@ export function AISuggestionsPanel() {
   const params = useParams<{ id?: string }>();
   const threadKey = params?.id ? decodeURIComponent(params.id) : null;
 
-  // Reset state when active thread changes.
-  useEffect(() => {
+  // Reset state when the active thread changes — during render rather than in
+  // an effect, so the old thread's steps are never painted under the new one.
+  const [shownThreadKey, setShownThreadKey] = useState(threadKey);
+  if (threadKey !== shownThreadKey) {
+    setShownThreadKey(threadKey);
     setSteps(null);
     setError(null);
     setChecked(new Set());
-  }, [threadKey]);
+  }
 
   function handleToggle() {
     if (open) {

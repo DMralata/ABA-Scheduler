@@ -159,9 +159,6 @@ const MIN_HOME_GAP_MINS = 15;
 // This ensures a new proposal always has proper drive time clearance from already-approved
 // sessions, not just from sessions committed earlier in the same run.
 //
-// minimumOnly = true (used on the retry pass for HOME clients): always use MIN_HOME_GAP_MINS
-// regardless of API times, giving the client a second chance without allowing zero-gap scheduling.
-//
 // Drive Time sessions are skipped — they already represent the travel buffer.
 // All other non-client sessions (Lunch, Break, Admin, etc.) require at least
 // MIN_HOME_GAP_MINS gap before/after a HOME client slot — the provider's lunch
@@ -174,8 +171,7 @@ function hasSufficientDriveGap(
   _providerId: string,
   newClientId: string,
   committed: BookedSlot[],
-  driveMinutes: Record<string, Record<string, number>>,
-  minimumOnly = false
+  driveMinutes: Record<string, Record<string, number>>
 ): boolean {
   for (const booked of committed) {
     if (booked.dayOfWeek !== day) continue;
@@ -190,7 +186,7 @@ function hasSufficientDriveGap(
       // - If prior slot is non-client (lunch/admin), enforce only the minimum gap.
       const apiMins = isNonClient
         ? 0
-        : (minimumOnly ? 0 : (driveMinutes[booked.clientId]?.[newClientId] ?? 0));
+        : (driveMinutes[booked.clientId]?.[newClientId] ?? 0);
       const required = apiMins > 0 ? apiMins : MIN_HOME_GAP_MINS;
       const gap = slotStart - booked.endMins;
       if (gap < required) return false;
@@ -198,7 +194,7 @@ function hasSufficientDriveGap(
       // New slot is before this committed slot — same logic in reverse.
       const apiMins = isNonClient
         ? 0
-        : (minimumOnly ? 0 : (driveMinutes[newClientId]?.[booked.clientId] ?? 0));
+        : (driveMinutes[newClientId]?.[booked.clientId] ?? 0);
       const required = apiMins > 0 ? apiMins : MIN_HOME_GAP_MINS;
       const gap = booked.startMins - slotEnd;
       if (gap < required) return false;
@@ -244,7 +240,6 @@ export function generateSlots(
   durationMins: number,
   workingState: WorkingState,
   driveMinutes: Record<string, Record<string, number>>,
-  relaxDriveTime = false,
   centerId: string | null = null
 ): CandidateSlot[] {
   // In week mode: stop generating slots once the client has reached their daysNeeded cap.
@@ -375,25 +370,23 @@ export function generateSlots(
         // Reject if there isn't enough drive time between this slot and any
         // session already committed to this provider (in-run or existing DB sessions).
         //
-        // HOME clients: enforce full API-based gap (MIN_HOME_GAP_MINS fallback).
-        //   Retry pass (relaxDriveTime = true): still enforce MIN_HOME_GAP_MINS to prevent
-        //   zero-gap scheduling. The retry only relaxes the 45-min hard cap and API gap.
+        // HOME clients: enforce the real client→client drive time, with
+        //   MIN_HOME_GAP_MINS as the floor when the pair is unknown. Every pass —
+        //   a slot the provider cannot reach in time is never offered.
         //
         // CENTER clients: skip the HOME-style gap check (both parties travel to the clinic
         //   independently). HOWEVER, if this CENTER slot immediately follows a HOME session,
         //   the provider must drive from the client's home to the clinic first. Enforce a
         //   gap using driveMinutes[providerId][prevClientId] as a proxy for that distance.
         if (client.preferredLocation !== "CENTER") {
-          const minimumOnly = relaxDriveTime;
-          if (!hasSufficientDriveGap(day, start, end, provider.id, client.id, allCommittedForGap, driveMinutes, minimumOnly)) continue;
+          if (!hasSufficientDriveGap(day, start, end, provider.id, client.id, allCommittedForGap, driveMinutes)) continue;
         } else {
           // HOME→CENTER: check that the provider has enough time to travel from each
           // preceding HOME session's client location back to the clinic.
           // Use center→client drive time (centerId key) as a proxy for client→clinic distance.
           // Fall back to provider home if no centerId is set.
           // Mirror the HOME→HOME pattern: always require at least MIN_HOME_GAP_MINS even
-          // when the Maps API returns 0 (unknown/failure). On the retry pass, always use
-          // MIN_HOME_GAP_MINS regardless of API data (relaxDriveTime = true).
+          // when the pair is unknown (0).
           const driveOriginId = centerId ?? provider.id;
           let sufficientGap = true;
           for (const booked of allCommittedForGap) {
@@ -401,7 +394,7 @@ export function generateSlots(
             if (!booked.clientId) continue;
             if (booked.locationType !== "HOME") continue; // only HOME→CENTER transitions need a gap
             if (start < booked.endMins) continue; // CENTER slot overlaps or precedes this HOME slot
-            const apiMins = relaxDriveTime ? 0 : (driveMinutes[driveOriginId]?.[booked.clientId] ?? 0);
+            const apiMins = driveMinutes[driveOriginId]?.[booked.clientId] ?? 0;
             const required = apiMins > 0 ? apiMins : MIN_HOME_GAP_MINS;
             if ((start - booked.endMins) < required) {
               sufficientGap = false;

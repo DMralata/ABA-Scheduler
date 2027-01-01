@@ -374,7 +374,6 @@ async function main() {
     proposedHoursByClient[p.clientId] = (proposedHoursByClient[p.clientId] ?? 0) + hrs;
   }
 
-  const DAYS_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
   const DAY_ORDER: Record<DayOfWeek, number> = {
     MONDAY: 0, TUESDAY: 1, WEDNESDAY: 2, THURSDAY: 3, FRIDAY: 4, SATURDAY: 5, SUNDAY: 6,
   };

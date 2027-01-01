@@ -23,7 +23,7 @@ export function ApprovedClientsPanel({ approvedClients }: ApprovedClientsPanelPr
           <Users size={28} className="text-muted-foreground/40 mb-2" />
           <p className="text-sm text-muted-foreground">No clients approved yet.</p>
           <p className="text-xs text-muted-foreground mt-1">
-            Approve this provider from a client's profile page.
+            Approve this provider from a client&apos;s profile page.
           </p>
         </div>
       ) : (

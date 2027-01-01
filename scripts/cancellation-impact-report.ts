@@ -24,7 +24,7 @@
  */
 
 import { PrismaClient } from "@prisma/client";
-import type { DayOfWeek } from "@prisma/client";
+import type { DayOfWeek, LocationType } from "@prisma/client";
 import { optimize, createWorkingState } from "../src/lib/scheduler/optimizer";
 import type {
   SchedulerClient,
@@ -68,9 +68,6 @@ function parseHHMM(t: string): number {
   const [h, m] = t.split(":").map(Number);
   return h * 60 + m;
 }
-function fmtHHMM(mins: number): string {
-  return `${String(Math.floor(mins/60)).padStart(2,"0")}:${String(mins%60).padStart(2,"0")}`;
-}
 function hrs(start: Date, end: Date): number {
   return (end.getTime() - start.getTime()) / 3_600_000;
 }
@@ -95,11 +92,11 @@ type Proposal = {
   providerId: string|null;
   authorizationId: string|null;
   sessionTypeId: string;
-  locationType: "HOME"|"CENTER"|"SCHOOL"|"DAYCARE"|null;
+  locationType: LocationType|null;
   startTime: Date;
   endTime: Date;
   status: string;
-  client: { id:string; firstName:string; lastName:string; preferredLocation:"HOME"|"CENTER" }|null;
+  client: { id:string; firstName:string; lastName:string; preferredLocation:LocationType }|null;
   provider: { id:string; firstName:string; lastName:string; position:string; rbtLevel:string|null }|null;
   sessionType: { name:string; billable:boolean };
 };
@@ -116,170 +113,6 @@ type AuditScore = {
   rbtUtilDetails: Array<{ name:string; available:number; scheduled:number; util:number }>;
   clientCoverageDetails: Array<{ name:string; authorized:number; scheduled:number; coverage:number; status:string }>;
 };
-
-// ─── AUDIT_GOD four-pass scorer ───────────────────────────────────────────────
-function auditDay(
-  dayProposals: Proposal[],           // proposals for the target day (the "schedule" to audit)
-  allWeekProposals: Proposal[],       // all week proposals (for weekly hours calc)
-  rawClients: any[],
-  rawProviders: any[],
-  clientAuthMap: Record<string,{authId:string;weeklyHours:number;endDate:Date}>,
-  usedHoursFromSessions: Record<string,number>,  // hours from actual SCHEDULED sessions this week
-  targetDay: DayOfWeek,
-  driveTimeTypeId: string|null
-): AuditScore {
-
-  const violations: string[] = [];
-
-  // ── Pass 1: Compliance ───────────────────────────────────────────────────────
-
-  // Build sets for overlap detection
-  const providerSlots: Record<string,Array<{s:number;e:number}>> = {};
-  const clientSlots:   Record<string,Array<{s:number;e:number}>> = {};
-
-  for (const p of dayProposals) {
-    if (!p.providerId || !p.clientId) continue;
-    if (!p.sessionType.billable) continue;
-
-    const s = parseHHMM(localTime(p.startTime));
-    const e = parseHHMM(localTime(p.endTime));
-
-    // Double-booking check
-    for (const slot of (providerSlots[p.providerId] ?? [])) {
-      if (s < slot.e && e > slot.s) {
-        violations.push(`DOUBLE-BOOK-PROVIDER: ${p.provider?.lastName} overlapping sessions on ${targetDay}`);
-      }
-    }
-    for (const slot of (clientSlots[p.clientId] ?? [])) {
-      if (s < slot.e && e > slot.s) {
-        violations.push(`DOUBLE-BOOK-CLIENT: ${p.client?.lastName} overlapping sessions on ${targetDay}`);
-      }
-    }
-    if (!providerSlots[p.providerId]) providerSlots[p.providerId] = [];
-    if (!clientSlots[p.clientId])     clientSlots[p.clientId]     = [];
-    providerSlots[p.providerId].push({s,e});
-    clientSlots[p.clientId].push({s,e});
-
-    // Approved home provider check (HOME sessions only)
-    if (p.locationType === "HOME") {
-      const client = rawClients.find((c:any) => c.id === p.clientId);
-      const approvedIds: string[] = client?.approvedHomeProviders?.map((ah:any) => ah.providerId) ?? [];
-      if (approvedIds.length > 0 && !approvedIds.includes(p.providerId)) {
-        violations.push(`UNAPPROVED-PROVIDER: ${p.provider?.lastName} not on approved HOME list for ${p.client?.lastName}`);
-      }
-    }
-
-    // Authorization check
-    if (!p.authorizationId) {
-      violations.push(`NO-AUTH: ${p.client?.lastName} session has no linked authorization`);
-    }
-  }
-
-  const complianceScore = violations.length === 0 ? 100 : 0;
-
-  // ── Pass 2: RBT Utilization ───────────────────────────────────────────────────
-
-  const rbtProviders = rawProviders.filter((p:any) => p.position === "RBT" || p.position === "BCaBA");
-  let totalAvailable = 0, totalScheduled = 0;
-  const rbtUtilDetails: AuditScore["rbtUtilDetails"] = [];
-
-  for (const rbt of rbtProviders) {
-    // Available hours on this day from availability windows
-    const dayAvail = rbt.availability.filter((a:any) => a.dayOfWeek === targetDay);
-    const availMins = dayAvail.reduce((sum:number, a:any) =>
-      sum + Math.max(0, parseHHMM(a.endTime) - parseHHMM(a.startTime)), 0);
-    const availHrs = availMins / 60;
-
-    // Scheduled hours from day proposals
-    const rbtProps = dayProposals.filter((p:any) => p.providerId === rbt.id && p.sessionType.billable);
-    const schedHrs = rbtProps.reduce((sum:any, p:any) => sum + hrs(p.startTime, p.endTime), 0);
-
-    totalAvailable += availHrs;
-    totalScheduled += schedHrs;
-
-    const util = availHrs > 0 ? (schedHrs / availHrs) * 100 : 0;
-    rbtUtilDetails.push({
-      name: `${rbt.lastName}, ${rbt.firstName}`,
-      available: availHrs,
-      scheduled: schedHrs,
-      util,
-    });
-  }
-
-  const utilizationScore = totalAvailable > 0
-    ? Math.min(100, (totalScheduled / totalAvailable) * 100)
-    : 100;
-
-  // ── Pass 3: Client Coverage ───────────────────────────────────────────────────
-
-  // Compute how many hours each client has scheduled THIS WEEK (all days combined)
-  const clientWeeklyScheduled: Record<string,number> = {};
-  for (const p of allWeekProposals) {
-    if (!p.clientId || !p.sessionType.billable || p.sessionTypeId === driveTimeTypeId) continue;
-    clientWeeklyScheduled[p.clientId] = (clientWeeklyScheduled[p.clientId] ?? 0) + hrs(p.startTime, p.endTime);
-  }
-  // Add hours from actual scheduled sessions (prior weeks' carry-over is already in usedHoursFromSessions)
-  // usedHoursFromSessions keys are authorizationId; map back to clientId
-  for (const client of rawClients) {
-    const auth = clientAuthMap[client.id];
-    if (!auth) continue;
-    const sessionHrs = usedHoursFromSessions[auth.authId] ?? 0;
-    clientWeeklyScheduled[client.id] = (clientWeeklyScheduled[client.id] ?? 0) + sessionHrs;
-  }
-
-  let fullyCovered = 0, underServedCount = 0, overServedCount = 0;
-  const underServed: string[] = [];
-  const clientCoverageDetails: AuditScore["clientCoverageDetails"] = [];
-
-  for (const c of rawClients) {
-    const auth = clientAuthMap[c.id];
-    if (!auth) continue;
-    const authorized = auth.weeklyHours;
-    const scheduled  = clientWeeklyScheduled[c.id] ?? 0;
-    const coverage   = authorized > 0 ? (scheduled / authorized) * 100 : 0;
-    let status = "OPTIMAL";
-    if (coverage < 70)  { status = "UNDER-SERVED"; underServedCount++; underServed.push(`${c.lastName}, ${c.firstName} (${coverage.toFixed(0)}%)`); }
-    else if (coverage > 110) { status = "OVER-SERVED"; overServedCount++; }
-    else if (coverage >= 90) { fullyCovered++; }
-
-    clientCoverageDetails.push({
-      name: `${c.lastName}, ${c.firstName}`,
-      authorized,
-      scheduled,
-      coverage,
-      status,
-    });
-  }
-
-  const totalClientsWithAuth = clientCoverageDetails.length;
-  const coverageScore = totalClientsWithAuth > 0
-    ? (fullyCovered / totalClientsWithAuth) * 100
-    : 100;
-
-  // ── Pass 4: Composite ──────────────────────────────────────────────────────────
-  const consistency = 70; // fixed — no prior-week data in simulation
-  const travel      = 70; // fixed — no Maps API in simulation
-
-  const composite =
-    (complianceScore  * 0.30) +
-    (utilizationScore * 0.30) +
-    (coverageScore    * 0.25) +
-    (consistency      * 0.10) +
-    (travel           * 0.05);
-
-  return {
-    compliance: complianceScore,
-    utilization: Math.round(utilizationScore * 10) / 10,
-    coverage: Math.round(coverageScore * 10) / 10,
-    consistency,
-    travel,
-    composite: Math.round(composite * 10) / 10,
-    violations,
-    underServed,
-    rbtUtilDetails,
-    clientCoverageDetails,
-  };
-}
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
 async function main() {
@@ -310,7 +143,7 @@ async function main() {
       sessionType: { select: { name:true, billable:true } },
     },
     orderBy: { startTime: "asc" },
-  }) as any;
+  });
 
   const billable = allProposals.filter(
     (p) => p.sessionType.billable && p.sessionTypeId !== driveTimeType?.id
@@ -343,8 +176,7 @@ async function main() {
     include: { availability: true },
   });
 
-  const clientIds   = rawClients.map((c:any) => c.id);
-  const providerIds = rawProviders.map((p:any) => p.id);
+  const clientIds   = rawClients.map((c) => c.id);
 
   const allAuths = await prisma.authorization.findMany({
     where: { clientId:{ in:clientIds }, startDate:{ lte:WEEK_END }, endDate:{ gte:WEEK_START } },
@@ -435,15 +267,15 @@ async function main() {
       usedHoursMap[p.authorizationId] = (usedHoursMap[p.authorizationId]??0) + hrs(p.startTime, p.endTime);
     }
 
-    const clients: SchedulerClient[] = rawClients.map((c:any) => {
+    const clients: SchedulerClient[] = rawClients.map((c) => {
       const auth = clientAuthMap[c.id];
       const used = auth ? (usedHoursMap[auth.authId]??0) : 0;
       const remaining = auth ? auth.weeklyHours - used : null;
 
       const remainingAvailDays = new Set(
         c.availability
-          .filter((a:any) => (DAY_ORDER_MAP[a.dayOfWeek]??8) >= targetDayOrder)
-          .map((a:any) => a.dayOfWeek)
+          .filter((a) => (DAY_ORDER_MAP[a.dayOfWeek]??8) >= targetDayOrder)
+          .map((a) => a.dayOfWeek)
       ).size;
 
       const authPerDay = remaining !== null && remainingAvailDays > 0
@@ -464,7 +296,7 @@ async function main() {
         minimumRbtLevel: c.minimumRbtLevel,
         femaleProviderOnly: c.femaleProviderOnly,
         spanish: c.spanish,
-        availability: c.availability.map((a:any) => ({
+        availability: c.availability.map((a) => ({
           dayOfWeek: a.dayOfWeek as DayOfWeek,
           startTime: a.startTime,
           endTime: a.endTime,
@@ -475,7 +307,7 @@ async function main() {
         authorizationEndDate: auth?.endDate
           ? new Intl.DateTimeFormat("en-CA",{timeZone:TIMEZONE}).format(auth.endDate)
           : null,
-        approvedProviderIds: c.approvedHomeProviders.map((ah:any) => ah.providerId),
+        approvedProviderIds: c.approvedHomeProviders.map((ah) => ah.providerId),
         bookedWindows: bookedByClient[c.id] ?? [],
         blocks: [],
         historicalProviderIds: [],
@@ -484,7 +316,7 @@ async function main() {
       };
     });
 
-    const providers: SchedulerProvider[] = rawProviders.map((p:any) => ({
+    const providers: SchedulerProvider[] = rawProviders.map((p) => ({
       id: p.id,
       firstName: p.firstName,
       lastName: p.lastName,
@@ -494,7 +326,7 @@ async function main() {
       spanish: p.spanish,
       latitude: p.latitude,
       longitude: p.longitude,
-      availability: p.availability.map((a:any) => ({
+      availability: p.availability.map((a) => ({
         dayOfWeek: a.dayOfWeek as DayOfWeek,
         startTime: a.startTime,
         endTime: a.endTime,
@@ -510,17 +342,17 @@ async function main() {
   // ── Compute baseline AUDIT_GOD score for the full week ─────────────────────
 
   // For week-level scoring, we evaluate all 5 days combined
-  function weekAuditScore(weekProposals: Proposal[], label: string): AuditScore {
+  function weekAuditScore(weekProposals: Proposal[]): AuditScore {
     // For utilization: aggregate each day's RBT hours
-    const rbtProviders = rawProviders.filter((p:any) => p.position === "RBT" || p.position === "BCaBA");
+    const rbtProviders = rawProviders.filter((p) => p.position === "RBT" || p.position === "BCaBA");
     let totalAvailable = 0, totalScheduled = 0;
     const rbtUtilDetails: AuditScore["rbtUtilDetails"] = [];
 
     for (const rbt of rbtProviders) {
       let availHrs = 0, schedHrs = 0;
       for (const dow of WORKDAYS) {
-        const dayAvail = rbt.availability.filter((a:any) => a.dayOfWeek === dow);
-        availHrs += dayAvail.reduce((s:number, a:any) =>
+        const dayAvail = rbt.availability.filter((a) => a.dayOfWeek === dow);
+        availHrs += dayAvail.reduce((s, a) =>
           s + Math.max(0, parseHHMM(a.endTime) - parseHHMM(a.startTime)), 0) / 60;
         const rbtProps = weekProposals.filter((p) => p.providerId === rbt.id && p.sessionType.billable);
         schedHrs += rbtProps.reduce((s,p) => s + hrs(p.startTime, p.endTime), 0);
@@ -557,8 +389,8 @@ async function main() {
         cliSlots[p.clientId].push({s,e});
         // Approved home provider check
         if (p.locationType === "HOME") {
-          const client = rawClients.find((c:any) => c.id === p.clientId);
-          const approvedIds: string[] = client?.approvedHomeProviders?.map((ah:any) => ah.providerId) ?? [];
+          const client = rawClients.find((c) => c.id === p.clientId);
+          const approvedIds: string[] = client?.approvedHomeProviders?.map((ah) => ah.providerId) ?? [];
           if (approvedIds.length > 0 && !approvedIds.includes(p.providerId)) {
             violations.push(`UNAPPROVED-PROVIDER: ${p.provider?.lastName} → ${p.client?.lastName} on ${dow}`);
           }
@@ -575,7 +407,7 @@ async function main() {
       clientWeeklyScheduled[p.clientId] = (clientWeeklyScheduled[p.clientId]??0) + hrs(p.startTime, p.endTime);
     }
 
-    let fullyCovered = 0, underServedCount = 0;
+    let fullyCovered = 0;
     const underServed: string[] = [];
     const clientCoverageDetails: AuditScore["clientCoverageDetails"] = [];
 
@@ -585,7 +417,7 @@ async function main() {
       const scheduled = (clientWeeklyScheduled[c.id]??0) + (usedFromSessions[auth.authId]??0);
       const coverage  = auth.weeklyHours > 0 ? (scheduled/auth.weeklyHours)*100 : 0;
       let status = "OPTIMAL";
-      if (coverage < 70)  { status = "UNDER-SERVED"; underServedCount++; underServed.push(`${c.lastName}, ${c.firstName} (${coverage.toFixed(0)}%)`); }
+      if (coverage < 70)  { status = "UNDER-SERVED"; underServed.push(`${c.lastName}, ${c.firstName} (${coverage.toFixed(0)}%)`); }
       else if (coverage > 110) status = "OVER-SERVED";
       else if (coverage >= 90) fullyCovered++;
       clientCoverageDetails.push({ name:`${c.lastName}, ${c.firstName}`, authorized:auth.weeklyHours, scheduled, coverage, status });
@@ -611,7 +443,7 @@ async function main() {
     };
   }
 
-  const baselineScore = weekAuditScore(billable, "Baseline");
+  const baselineScore = weekAuditScore(billable);
 
   console.log(`Loaded ${billable.length} billable proposals`);
   console.log(`Baseline AUDIT_GOD composite: ${baselineScore.composite}/100 — ${rating(baselineScore.composite)}`);
@@ -713,8 +545,7 @@ async function main() {
     // The real nuance is in the optimizer input, not the score state.
 
     const s1WeekProposalsForScore = postCancelWeekProposals;
-    const s1 = weekAuditScore(s1WeekProposalsForScore, "Post-Cancel");
-    const s1HoursLost = sessionHrsVal;
+    const s1 = weekAuditScore(s1WeekProposalsForScore);
 
     // ── State 2: post-auto-schedule ───────────────────────────────────────────
     const { clients, providers } = buildOptimizerInput(day, date, proposal.id, cancelledBy);
@@ -768,7 +599,7 @@ async function main() {
     const unservedRosterClients = lockedClientIds
       .filter((id) => !scheduledIds.has(id))
       .map((id) => {
-        const c = rawClients.find((x: any) => x.id === id);
+        const c = rawClients.find((x) => x.id === id);
         return {
           clientId: id,
           name: c ? `${c.lastName}, ${c.firstName}` : id,
@@ -778,8 +609,8 @@ async function main() {
 
     // Build proposal-like objects from optimizer output for scoring
     const newProposals: Proposal[] = optResult.proposals.map((p) => {
-      const clientRec   = rawClients.find((c:any) => c.id === p.clientId);
-      const providerRec = rawProviders.find((pv:any) => pv.id === p.providerId);
+      const clientRec   = rawClients.find((c) => c.id === p.clientId);
+      const providerRec = rawProviders.find((pv) => pv.id === p.providerId);
       const startDate = new Date(`${date}T${p.startTime}:00`);
       const endDate   = new Date(`${date}T${p.endTime}:00`);
       return {
@@ -809,7 +640,7 @@ async function main() {
       ...newProposals,
     ];
 
-    const s2 = weekAuditScore(s2WeekProposals, "Post-AutoSchedule");
+    const s2 = weekAuditScore(s2WeekProposals);
 
     const s2HoursRecovered = newProposals.reduce((s, p) => s + hrs(p.startTime, p.endTime), 0);
     const s2NetImpact = s2HoursRecovered - sessionHrsVal;
@@ -886,7 +717,7 @@ async function main() {
       rescheduleImpact.push(`0 hours recovered — auto schedule could not fill any slots on ${day}`);
       const skips = Object.entries(optResult.skipReasons);
       for (const [id, reason] of skips.slice(0,3)) {
-        const c = rawClients.find((x:any) => x.id === id);
+        const c = rawClients.find((x) => x.id === id);
         rescheduleImpact.push(`  Skip: ${c?.lastName ?? id} — ${reason}`);
       }
     } else {
@@ -909,10 +740,9 @@ async function main() {
 
     // Algorithm behavior notes
     if (cancelledBy === "PROVIDER") {
-      const cancelledProv = rawProviders.find((p:any) => p.id === proposal.providerId);
-      const blockedCheck = providers.find((p:any) => p.id === proposal.providerId);
+      const blockedCheck = providers.find((p) => p.id === proposal.providerId);
       const provBlockedCorrectly = blockedCheck?.bookedWindows.some(
-        (w:any) => w.dayOfWeek === day && w.startTime === startT
+        (w) => w.dayOfWeek === day && w.startTime === startT
       );
       if (provBlockedCorrectly) {
         algorithmNotes.push(`✓ Cancelled provider correctly blocked: ${providerName} has ${startT}–${endT} in bookedWindows`);
@@ -920,9 +750,9 @@ async function main() {
         algorithmNotes.push(`⚠ LOGIC ERROR: Cancelled provider NOT blocked in optimizer input — may get re-assigned`);
       }
     } else {
-      const clientBlockedCheck = clients.find((c:any) => c.id === proposal.clientId);
+      const clientBlockedCheck = clients.find((c) => c.id === proposal.clientId);
       const clientBlockedCorrectly = clientBlockedCheck?.bookedWindows.some(
-        (w:any) => w.dayOfWeek === day && w.startTime === startT
+        (w) => w.dayOfWeek === day && w.startTime === startT
       );
       if (clientBlockedCorrectly) {
         algorithmNotes.push(`✓ Cancelled client correctly blocked: ${clientName} has ${startT}–${endT} in bookedWindows`);

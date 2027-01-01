@@ -192,8 +192,8 @@ const SCHEDULABLE_WEEKDAYS = new Set<DayOfWeek>([
  *   5. Drive time — minimize unbilled travel
  *   6. Last name / ID — determinism
  *
- * When relaxDriveTime is true (retry pass), drive gap enforcement in slot
- * generation is skipped so clients with tight schedules get a second chance.
+ * Distance feasibility (the 45-minute cap and the drive gap between sessions)
+ * is enforced on every call — there is no relaxed pass.
  */
 export function findEligibleProviders(
   client: SchedulerClient,
@@ -201,7 +201,6 @@ export function findEligibleProviders(
   weekDates: Record<DayOfWeek, string>,
   driveMinutes: Record<string, Record<string, number>>,
   workingState: WorkingState,
-  relaxDriveTime = false,
   centerId: string | null = null,
   notBeforeMs: number | null = null,
   timezone: string = "UTC"
@@ -228,13 +227,15 @@ export function findEligibleProviders(
     }
 
     // Hard drive time cap for HOME sessions — reject providers > 45 min away.
-    // Only enforced when actual drive data exists (drive > 0) and not on the retry pass.
+    // Enforced on every pass: a provider who cannot get there is never a fill.
+    // A 0 means the pair is unknown (no Maps result and no coordinates to
+    // estimate from) and is not rejected — the routes fill estimates first.
     // CENTER and SCHOOL sessions are excluded: both parties travel to a shared
     // third location, so the provider→client home distance the cap measures is
     // not meaningful (the actual drive is provider→clinic or provider→school).
     const MAX_DRIVE_MINS = 45;
     const sharedLocation = client.preferredLocation === "CENTER" || client.preferredLocation === "SCHOOL";
-    if (!relaxDriveTime && !sharedLocation) {
+    if (!sharedLocation) {
       const driveCap = driveMinutes[provider.id]?.[client.id] ?? 0;
       if (driveCap > MAX_DRIVE_MINS) {
         failures.push({ providerId: provider.id, reason: `${driveCap} min drive exceeds 45-min cap` });
@@ -244,7 +245,7 @@ export function findEligibleProviders(
 
     // Generate valid time slots for this pairing
     let slots = generateSlots(
-      client, provider, weekDates, durationMins, workingState, driveMinutes, relaxDriveTime, centerId
+      client, provider, weekDates, durationMins, workingState, driveMinutes, centerId
     );
     if (slots.length === 0) {
       failures.push({

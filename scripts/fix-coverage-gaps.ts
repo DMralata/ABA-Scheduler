@@ -9,7 +9,7 @@
  * 4. Clark, Jackson, Thompson — add BCBAs/BCaBA (Kim, Patel, Park) as last-resort fallback
  * 5. Williams, Noah — also add Kim/Park/Patel as last-resort
  */
-import { PrismaClient, DayOfWeek } from "@prisma/client";
+import { PrismaClient } from "@prisma/client";
 const prisma = new PrismaClient();
 
 async function main() {

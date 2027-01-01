@@ -125,7 +125,7 @@ export function WeekGrid({
         loadedWeekRef.current = weekCenterKey;
       })
       .catch(() => setLoading(false));
-  }, [weekOf, centerId, refreshKey]);
+  }, [weekOf, centerId, refreshKey, weekCenterKey]);
 
   // YYYY-MM-DD strings for each column so we can bucket events
   const dayStrs = weekDates.map(d =>
