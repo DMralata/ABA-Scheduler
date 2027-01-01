@@ -37,18 +37,30 @@ You currently have BOTH dev and Production credentials in `.env.local`. **Use th
 | `ZOOM_WEBHOOK_SECRET_TOKEN` | Same as local `.env.local` |
 | `ZOOM_PHONE_NUMBER` | Same as local `.env.local` |
 
-## Google Maps — SKIP UNTIL APPEAL RETURNS
+## Google Maps
 
-> Do not set either Maps key in Netlify yet. The GCP project (`master-scheduler-491217`) is currently suspended pending Zoom's ToS appeal review (see `project_maps_compliance_plan.md`). Creating a new key in a different project could be flagged as appeal evasion. Wait for resolution.
+The original project (`master-scheduler-491217`) was suspended and sits in a former employee's Google account, so it can't be appealed or recovered. Maps runs on a **new Google Cloud project owned by an ATA account** (a shared admin account, not a personal one, so this can't happen again).
 
-When the appeal returns, set BOTH:
+New projects can't enable the legacy Distance Matrix API or the legacy Places Autocomplete, so the code uses their replacements. **Enable exactly these APIs** on the new project:
 
-| Key | Notes |
+| API | Used for |
 |---|---|
-| `GOOGLE_MAPS_API_KEY` | Server-side. Drive-time matrix. |
-| `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` | Client-side. Address autocomplete. Best practice: separate key restricted to HTTP referrers. |
+| **Routes API** | Drive times (`computeRouteMatrix`, server side) |
+| **Places API (New)** | Address autocomplete suggestions and place details |
+| **Maps JavaScript API** | Loads the Places library in the browser |
 
-Without these set, the deployment still works — drive-time defaults to 0, address autocomplete silently no-ops, the existing "Drive time unavailable" warning surfaces in the UI.
+Create two keys:
+
+| Key | Netlify variable | Restrictions |
+|---|---|---|
+| Server | `GOOGLE_MAPS_API_KEY` | API restriction: **Routes API** only. No application restriction — Netlify functions have no fixed IPs. |
+| Browser | `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` | Application restriction: **HTTP referrers** `https://scheduler.alltogetherautism.com/*` (and `http://localhost:3000/*` for dev). API restriction: **Places API (New)** and **Maps JavaScript API**. |
+
+After setting both, redeploy with **Clear cache and deploy site** — `NEXT_PUBLIC_` values are baked in at build time.
+
+Set a **budget alert** (Billing → Budgets & alerts) on the new project.
+
+Without these keys the app still works: addresses are plain text fields, and drive times are estimated from stored coordinates (straight line × 1.3 at 35 mph).
 
 ## Anthropic (AI features)
 
@@ -86,4 +98,4 @@ Before clicking "Deploy" in Netlify:
 
 ## Local file reminder
 
-When you finish deploying, add `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` to your local `.env.local` so the address autocomplete component works in dev too. It's currently missing locally — autocomplete is silently broken.
+When you finish deploying, add both Maps keys to your local `.env.local` so drive times and address autocomplete work in dev too (the browser key's referrer list must include `http://localhost:3000/*`).
