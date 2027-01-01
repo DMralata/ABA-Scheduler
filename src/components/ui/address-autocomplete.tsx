@@ -3,34 +3,40 @@
 import { useEffect, useRef, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { addressFromComponents, type PlaceAddressComponent } from "@/lib/addressComponents";
 
-// Minimal types for the Google Maps Places API (avoids requiring @types/google.maps)
-interface PlaceResult {
-  address_components?: AddressComponent[];
-  geometry?: { location: { lat(): number; lng(): number } };
-  formatted_address?: string;
+// Address autocomplete on Places API (New).
+//
+// The legacy `google.maps.places.Autocomplete` widget is not available to Maps
+// projects created since March 2025, so this uses the Places (New) data API —
+// AutocompleteSuggestion + Place.fetchFields — behind the app's own input and
+// dropdown, which keeps the form's styling. Without a key it degrades to plain
+// address fields, exactly as before.
+
+// Minimal types for the parts of the Maps JS API used here (avoids requiring
+// @types/google.maps).
+interface PlacePrediction {
+  text: { toString(): string };
+  toPlace(): {
+    fetchFields(opts: { fields: string[] }): Promise<unknown>;
+    addressComponents?: PlaceAddressComponent[];
+    location?: { lat(): number; lng(): number } | null;
+  };
 }
-interface AddressComponent {
-  long_name: string;
-  short_name: string;
-  types: string[];
-}
-interface Autocomplete {
-  addListener(event: string, handler: () => void): void;
-  getPlace(): PlaceResult;
+interface PlacesLibrary {
+  AutocompleteSessionToken: new () => object;
+  AutocompleteSuggestion: {
+    fetchAutocompleteSuggestions(request: {
+      input: string;
+      sessionToken?: object;
+      includedRegionCodes?: string[];
+    }): Promise<{ suggestions: Array<{ placePrediction: PlacePrediction | null }> }>;
+  };
 }
 declare global {
   interface Window {
-    google?: {
-      maps: {
-        places: {
-          Autocomplete: new (
-            input: HTMLInputElement,
-            opts?: object
-          ) => Autocomplete;
-        };
-      };
-    };
+    google?: { maps: { importLibrary(name: "places"): Promise<unknown> } };
+    __ataMapsReady?: () => void;
   }
 }
 
@@ -43,48 +49,31 @@ interface AddressAutocompleteProps {
   defaultLongitude?: number | null;
 }
 
-function getComponent(
-  components: AddressComponent[],
-  type: string,
-  nameKey: "long_name" | "short_name" = "long_name"
-): string {
-  return components.find((c) => c.types.includes(type))?.[nameKey] ?? "";
-}
+// One script load shared by every form on the page.
+let placesPromise: Promise<PlacesLibrary | null> | null = null;
 
-let scriptLoading = false;
-let scriptLoaded = false;
-let scriptFailed = false;
-const onLoadCallbacks: Array<() => void> = [];
-
-function loadGoogleMapsScript(onLoad: () => void) {
-  // No-op if Maps is disabled or the key is missing — keep address fields editable as plain inputs.
+function loadPlaces(): Promise<PlacesLibrary | null> {
   const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
-  if (!apiKey || scriptFailed) return;
+  if (!apiKey) return Promise.resolve(null);
+  if (placesPromise) return placesPromise;
 
-  if (scriptLoaded) {
-    onLoad();
-    return;
-  }
-  onLoadCallbacks.push(onLoad);
-  if (scriptLoading) return;
-
-  scriptLoading = true;
-  const script = document.createElement("script");
-  script.src = `https://maps.googleapis.com/maps/api/js?key=${apiKey}&libraries=places`;
-  script.async = true;
-  script.onload = () => {
-    scriptLoaded = true;
-    scriptLoading = false;
-    onLoadCallbacks.forEach((cb) => cb());
-    onLoadCallbacks.length = 0;
-  };
-  script.onerror = () => {
-    scriptFailed = true;
-    scriptLoading = false;
-    onLoadCallbacks.length = 0;
-  };
-  document.head.appendChild(script);
+  placesPromise = new Promise<PlacesLibrary | null>((resolve) => {
+    window.__ataMapsReady = () => {
+      window.google!.maps.importLibrary("places")
+        .then((lib) => resolve(lib as PlacesLibrary))
+        .catch(() => resolve(null));
+    };
+    const script = document.createElement("script");
+    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}&v=weekly&loading=async&callback=__ataMapsReady`;
+    script.async = true;
+    script.onerror = () => resolve(null);
+    document.head.appendChild(script);
+  });
+  return placesPromise;
 }
+
+const MIN_QUERY_LENGTH = 3;
+const DEBOUNCE_MS = 250;
 
 export function AddressAutocomplete({
   defaultStreet,
@@ -101,42 +90,97 @@ export function AddressAutocomplete({
   const [lat, setLat] = useState<number | null>(defaultLatitude ?? null);
   const [lng, setLng] = useState<number | null>(defaultLongitude ?? null);
 
+  const [places, setPlaces] = useState<PlacesLibrary | null>(null);
+  const [suggestions, setSuggestions] = useState<PlacePrediction[]>([]);
+  const [active, setActive] = useState(-1);
+  const sessionToken = useRef<object | null>(null);
+  const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestSeq = useRef(0);
+
   useEffect(() => {
-    loadGoogleMapsScript(() => {
-      const input = streetRef.current;
-      if (!input || !window.google) return;
-
-      const autocomplete = new window.google.maps.places.Autocomplete(input, {
-        types: ["address"],
-        componentRestrictions: { country: "us" },
-        fields: ["address_components", "geometry"],
-      });
-
-      autocomplete.addListener("place_changed", () => {
-        const place = autocomplete.getPlace();
-        const components = place.address_components ?? [];
-
-        const streetNumber = getComponent(components, "street_number");
-        const route = getComponent(components, "route");
-        const street = [streetNumber, route].filter(Boolean).join(" ");
-
-        setCity(getComponent(components, "locality"));
-        setState(getComponent(components, "administrative_area_level_1", "short_name"));
-        setZip(getComponent(components, "postal_code"));
-        setLat(place.geometry?.location.lat() ?? null);
-        setLng(place.geometry?.location.lng() ?? null);
-
-        // Update the street input value (Autocomplete fills the full address by default)
-        if (streetRef.current) {
-          streetRef.current.value = street;
-        }
-      });
-    });
+    let cancelled = false;
+    loadPlaces().then((lib) => { if (!cancelled) setPlaces(lib); });
+    return () => {
+      cancelled = true;
+      if (debounce.current) clearTimeout(debounce.current);
+    };
   }, []);
+
+  function closeList() {
+    setSuggestions([]);
+    setActive(-1);
+  }
+
+  function onStreetInput(value: string) {
+    // Coordinates belong to a picked suggestion. Typed-over text no longer
+    // matches them, and stale coordinates would mislead the scheduler's
+    // distance checks — so they are cleared until a suggestion is picked again.
+    setLat(null);
+    setLng(null);
+
+    if (!places) return;
+    if (debounce.current) clearTimeout(debounce.current);
+    if (value.trim().length < MIN_QUERY_LENGTH) { closeList(); return; }
+
+    debounce.current = setTimeout(() => {
+      const seq = ++requestSeq.current;
+      sessionToken.current ??= new places.AutocompleteSessionToken();
+      places.AutocompleteSuggestion.fetchAutocompleteSuggestions({
+        input: value,
+        sessionToken: sessionToken.current,
+        includedRegionCodes: ["us"],
+      })
+        .then(({ suggestions: found }) => {
+          if (seq !== requestSeq.current) return; // a newer keystroke won
+          setSuggestions(found.map((s) => s.placePrediction).filter((p): p is PlacePrediction => p !== null));
+          setActive(-1);
+        })
+        .catch(() => { if (seq === requestSeq.current) closeList(); });
+    }, DEBOUNCE_MS);
+  }
+
+  async function choose(prediction: PlacePrediction) {
+    closeList();
+    requestSeq.current++; // drop any lookup still in flight
+    try {
+      const place = prediction.toPlace();
+      await place.fetchFields({ fields: ["addressComponents", "location"] });
+      const parsed = addressFromComponents(place.addressComponents ?? []);
+      if (streetRef.current) streetRef.current.value = parsed.street || prediction.text.toString();
+      setCity(parsed.city);
+      setState(parsed.state);
+      setZip(parsed.zip);
+      setLat(place.location?.lat() ?? null);
+      setLng(place.location?.lng() ?? null);
+    } catch {
+      // Keep whatever was typed; the fields stay editable by hand.
+    } finally {
+      sessionToken.current = null; // a selection ends the billing session
+    }
+  }
+
+  function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    // Enter picks a suggestion — it never submits the form from here.
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (active >= 0 && suggestions[active]) void choose(suggestions[active]);
+      return;
+    }
+    if (suggestions.length === 0) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActive((i) => (i + 1) % suggestions.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActive((i) => (i <= 0 ? suggestions.length - 1 : i - 1));
+    } else if (e.key === "Escape") {
+      closeList();
+    }
+  }
 
   return (
     <div className="space-y-4">
-      <div className="space-y-1.5">
+      <div className="relative space-y-1.5">
         <Label htmlFor="street">Street</Label>
         <Input
           ref={streetRef}
@@ -145,11 +189,36 @@ export function AddressAutocomplete({
           defaultValue={defaultStreet ?? ""}
           placeholder="Start typing an address…"
           autoComplete="off"
-          // Enter is used to pick a Places suggestion - never submit the form from here.
-          onKeyDown={(e) => {
-            if (e.key === "Enter") e.preventDefault();
-          }}
+          role="combobox"
+          aria-expanded={suggestions.length > 0}
+          aria-controls="street-suggestions"
+          aria-activedescendant={active >= 0 ? `street-suggestion-${active}` : undefined}
+          onChange={(e) => onStreetInput(e.target.value)}
+          onKeyDown={onKeyDown}
+          onBlur={() => closeList()}
         />
+        {suggestions.length > 0 && (
+          <ul
+            id="street-suggestions"
+            role="listbox"
+            className="absolute z-50 mt-1 w-full overflow-hidden rounded-md border border-border bg-popover text-popover-foreground shadow-md"
+          >
+            {suggestions.map((s, i) => (
+              <li
+                key={`${i}-${s.text.toString()}`}
+                id={`street-suggestion-${i}`}
+                role="option"
+                aria-selected={i === active}
+                className={`cursor-pointer px-3 py-2 text-sm ${i === active ? "bg-accent text-accent-foreground" : ""}`}
+                // mousedown, not click: fires before the input's blur closes the list.
+                onMouseDown={(e) => { e.preventDefault(); void choose(s); }}
+                onMouseEnter={() => setActive(i)}
+              >
+                {s.text.toString()}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
       <div className="grid grid-cols-3 gap-4">
         <div className="col-span-1 space-y-1.5">
