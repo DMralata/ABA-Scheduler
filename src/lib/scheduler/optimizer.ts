@@ -27,6 +27,23 @@ import {
 
 // ─── WorkingState Factory ─────────────────────────────────────────────────────
 
+/**
+ * Drive minutes a proposal actually costs its provider.
+ *
+ * The drive matrix holds provider→client-home times. For a CENTER session the
+ * provider drives to the clinic, not the client's home, so the matcher ranks
+ * those with zero drive — and totals and warnings must agree, or a center
+ * client who lives far away inflates the week's drive estimate and raises a
+ * "High drive time" warning for a trip nobody makes.
+ */
+export function proposalDriveMinutes(
+  driveMinutes: Record<string, Record<string, number>>,
+  proposal: { providerId: string; clientId: string; locationType: string }
+): number {
+  if (proposal.locationType === "CENTER") return 0;
+  return driveMinutes[proposal.providerId]?.[proposal.clientId] ?? 0;
+}
+
 export function createWorkingState(): WorkingState {
   return {
     providerBookings: new Map(),
@@ -579,7 +596,7 @@ export function optimize(
   const clientNameMap = new Map(input.clients.map((c) => [c.id, `${c.lastName}, ${c.firstName}`]));
   const providerNameMap = new Map(input.providers.map((p) => [p.id, `${p.lastName}, ${p.firstName}`]));
   for (const proposal of proposals) {
-    const drive = input.driveMinutes[proposal.providerId]?.[proposal.clientId] ?? 0;
+    const drive = proposalDriveMinutes(input.driveMinutes, proposal);
     if (drive > HIGH_DRIVE_THRESHOLD) {
       warnings.push(
         `High drive time: ${providerNameMap.get(proposal.providerId)} → ${clientNameMap.get(proposal.clientId)} (${drive} min)`
@@ -594,7 +611,7 @@ export function optimize(
     .filter((id) => !scheduledIds.has(id));
 
   const estimatedTotalDriveMinutes = proposals.reduce(
-    (sum, p) => sum + (input.driveMinutes[p.providerId]?.[p.clientId] ?? 0),
+    (sum, p) => sum + proposalDriveMinutes(input.driveMinutes, p),
     0
   );
 

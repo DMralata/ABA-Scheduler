@@ -4,7 +4,7 @@
 
 import { DayOfWeek } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { optimize, createWorkingState } from "./optimizer";
+import { optimize, createWorkingState, proposalDriveMinutes } from "./optimizer";
 import type { SchedulerInput, SchedulerOutput } from "./types";
 import { SESSION_CONFLICT_STATUSES } from "@/lib/queries/sessions";
 
@@ -462,7 +462,7 @@ export async function runScheduler(input: SchedulerInput): Promise<SchedulerOutp
 
   const estimatedTotalDriveMinutes = result.proposals
     .filter((p) => savedSet.has(p.clientId))
-    .reduce((sum, p) => sum + (input.driveMinutes[p.providerId]?.[p.clientId] ?? 0), 0);
+    .reduce((sum, p) => sum + proposalDriveMinutes(input.driveMinutes, p), 0);
 
   // Clients that were on the schedule for this day (roster-locked) but couldn't be
   // rescheduled after the full two-pass attempt. These require immediate attention —

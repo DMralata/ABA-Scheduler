@@ -92,7 +92,7 @@ describe("estimatedTotalDriveMinutes", () => {
   });
 
   it("reflects drive time from the matrix for a single scheduled client", () => {
-    const client = makeClient({ id: "client-1" });
+    const client = makeClient({ id: "client-1", preferredLocation: "HOME" });
     const rbt    = makeRbt({ id: "rbt-1" });
     const drive  = { "rbt-1": { "client-1": 18 } };
     const input  = makeInput([client], [rbt], drive);
@@ -103,8 +103,8 @@ describe("estimatedTotalDriveMinutes", () => {
   });
 
   it("sums drive time across multiple scheduled clients", () => {
-    const c1 = makeClient({ id: "c1", lastName: "Alpha", sessionHours: 2 });
-    const c2 = makeClient({ id: "c2", lastName: "Beta",  sessionHours: 2 });
+    const c1 = makeClient({ id: "c1", lastName: "Alpha", sessionHours: 2, preferredLocation: "HOME" });
+    const c2 = makeClient({ id: "c2", lastName: "Beta",  sessionHours: 2, preferredLocation: "HOME" });
     // Two RBTs so they each take one client (load balancing)
     const rbt1 = makeRbt({ id: "rbt-1", lastName: "Arbt" });
     const rbt2 = makeRbt({ id: "rbt-2", lastName: "Brbt" });
@@ -117,15 +117,19 @@ describe("estimatedTotalDriveMinutes", () => {
     const result = optimize(input, createWorkingState());
 
     expect(result.totalClientsScheduled).toBe(2);
-    // rbt-1 → c1 (10 min), rbt-2 → c2 (12 min)
-    // Each RBT gets the client closest to them after load balancing
-    expect(result.estimatedTotalDriveMinutes).toBe(10 + 12);
+    // The total is the sum over what was actually scheduled. Which RBT takes
+    // which client is not this test's business: day-consolidation ranks above
+    // drive time, so one RBT already working that day can take both.
+    const expected = result.proposals.reduce(
+      (sum, p) => sum + drive[p.providerId as keyof typeof drive][p.clientId as "c1" | "c2"], 0);
+    expect(result.estimatedTotalDriveMinutes).toBe(expected);
+    expect(expected).toBeGreaterThan(0);
   });
 
   it("does not include drive time for unscheduled clients", () => {
     // Client with no authorization → skipped by optimizer
-    const scheduled   = makeClient({ id: "c1", authorizationId: "auth-1" });
-    const noAuth      = makeClient({ id: "c2", authorizationId: null });
+    const scheduled   = makeClient({ id: "c1", authorizationId: "auth-1", preferredLocation: "HOME" });
+    const noAuth      = makeClient({ id: "c2", authorizationId: null, preferredLocation: "HOME" });
     const rbt         = makeRbt({ id: "rbt-1" });
     const drive = {
       "rbt-1": { "c1": 20, "c2": 99 },
@@ -140,7 +144,7 @@ describe("estimatedTotalDriveMinutes", () => {
   });
 
   it("optimizer prefers the provider with shorter drive time to break same-tier ties", () => {
-    const client = makeClient({ id: "client-1" });
+    const client = makeClient({ id: "client-1", preferredLocation: "HOME" });
     const rbtNear = makeRbt({ id: "rbt-near", lastName: "Near" });
     const rbtFar  = makeRbt({ id: "rbt-far",  lastName: "Far"  });
     const drive = {
@@ -153,6 +157,23 @@ describe("estimatedTotalDriveMinutes", () => {
 
     expect(result.proposals[0].providerId).toBe("rbt-near");
     expect(result.estimatedTotalDriveMinutes).toBe(5);
+  });
+
+  it("does not count home drive time, or warn about it, for a CENTER client", () => {
+    // The provider drives to the clinic. Counting the distance to the client's
+    // home inflated the week's drive estimate and raised a "High drive time"
+    // warning for a trip nobody makes.
+    const client = makeClient({ id: "client-1", preferredLocation: "CENTER" });
+    const rbt    = makeRbt({ id: "rbt-1" });
+    const drive  = { "rbt-1": { "client-1": 55 } };
+    const input  = makeInput([client], [rbt], drive);
+
+    const result = optimize(input, createWorkingState());
+
+    expect(result.totalClientsScheduled).toBe(1);
+    expect(result.proposals[0].locationType).toBe("CENTER");
+    expect(result.estimatedTotalDriveMinutes).toBe(0);
+    expect(result.warnings.some((w) => w.startsWith("High drive time"))).toBe(false);
   });
 });
 

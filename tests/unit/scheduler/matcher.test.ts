@@ -90,9 +90,11 @@ describe("position tier — BCBA as last resort", () => {
 
 // ─── Drive Time Ranking ───────────────────────────────────────────────────────
 
+// Drive time only ranks HOME clients. For a CENTER client the provider drives to
+// the clinic, so the provider→client-home matrix is ignored — see the test below.
 describe("drive time ranking within the same position tier", () => {
   it("prefers the RBT with shorter drive time when loads are equal", () => {
-    const client = makeClient({ id: "client-1" });
+    const client = makeClient({ id: "client-1", preferredLocation: "HOME" });
     const rbtNear = makeRbt({ id: "rbt-near", lastName: "Near" });
     const rbtFar  = makeRbt({ id: "rbt-far",  lastName: "Far"  });
     const state = makeWorkingState();
@@ -109,7 +111,7 @@ describe("drive time ranking within the same position tier", () => {
   });
 
   it("exposes driveMinutes on each ranked entry for reasoning output", () => {
-    const client = makeClient({ id: "client-1" });
+    const client = makeClient({ id: "client-1", preferredLocation: "HOME" });
     const rbt = makeRbt({ id: "rbt-1" });
     const driveMinutes = { "rbt-1": { "client-1": 22 } };
     const state = makeWorkingState();
@@ -130,9 +132,11 @@ describe("drive time ranking within the same position tier", () => {
     expect(ranked[0].driveMinutes).toBe(0);
   });
 
-  it("committed hours rank above both position tier and drive time", () => {
-    // An RBT with 4h already committed should lose to a BCBA with 0h committed.
-    // This keeps load balanced even if it means using a more expensive provider.
+  it("position tier ranks above committed hours — a busier RBT still beats an idle BCBA", () => {
+    // BCBAs are the last resort for direct therapy (their time is supervision
+    // and billed at a higher rate), so tier is the first sort key. Load only
+    // balances providers within a tier. This test used to assert the opposite,
+    // which the ranking has not done since the tier rule was introduced.
     const client = makeClient({ id: "client-1" });
     const rbt  = makeRbt({ id: "rbt-1" });
     const bcba = makeBcba({ id: "bcba-1" });
@@ -143,9 +147,24 @@ describe("drive time ranking within the same position tier", () => {
 
     const { ranked } = findEligibleProviders(client, [rbt, bcba], WEEK_DATES_MON, {}, state);
 
-    // BCBA has 0 committed hours → ranked first despite being lower tier
-    expect(ranked[0].provider.id).toBe("bcba-1");
-    expect(ranked[1].provider.id).toBe("rbt-1");
+    expect(ranked[0].provider.id).toBe("rbt-1");
+    expect(ranked[1].provider.id).toBe("bcba-1");
+  });
+
+  it("ignores home drive time for a CENTER client — the provider drives to the clinic", () => {
+    const client = makeClient({ id: "client-1", preferredLocation: "CENTER" });
+    const rbtNear = makeRbt({ id: "rbt-near", lastName: "Near" });
+    const rbtFar  = makeRbt({ id: "rbt-far",  lastName: "Far"  });
+    const state = makeWorkingState();
+
+    const driveMinutes = {
+      "rbt-near": { "client-1": 10 },
+      "rbt-far":  { "client-1": 40 },
+    };
+
+    const { ranked } = findEligibleProviders(client, [rbtNear, rbtFar], WEEK_DATES_MON, driveMinutes, state);
+
+    expect(ranked.map((r) => r.driveMinutes)).toEqual([0, 0]);
   });
 });
 
