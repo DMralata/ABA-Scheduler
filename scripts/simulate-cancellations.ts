@@ -49,9 +49,6 @@ const TIMEZONE = "America/New_York";
 const WEEK_OF_DATE = new Date("2026-04-07T12:00:00Z"); // Week of Apr 6–10
 const MAX_SESSION_HOURS = 6.0;
 const MIN_SESSION_HOURS = 1.5;
-const DAY_ORDER: Record<string, number> = {
-  MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7,
-};
 const WEEKDAYS: DayOfWeek[] = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
 
 // ── Utilities ─────────────────────────────────────────────────────────────────
@@ -454,7 +451,7 @@ async function main() {
     // ── Step 2: Run full week schedule (baseline) ──────────────────────────────
     console.log("  → Running week schedule (baseline)...");
     const weekInput = await buildWeekInput(weekStart, weekEnd, weekOf, mondayDate, sessionTypeIds, driveTimeSessionTypeId);
-    const weekResult = await runScheduler({ ...weekInput, weekMode: true });
+    await runScheduler({ ...weekInput, weekMode: true });
 
     const baseline = await snapshotMetrics(weekStart, weekEnd, clientIds, providerIds, rbtIds);
     console.log(`     Baseline: ${baseline.totalProposals} proposals | ${baseline.totalHours}h | ${baseline.rbtUtilization}% RBT util | ${baseline.clientCoverage}% client coverage`);
@@ -565,7 +562,6 @@ async function main() {
     );
 
     // Adjust to day-mode: daysNeeded=1 per client, sessionHours = remaining for the day
-    const authIds2 = dayInput.clients.map(c => c.authorizationId).filter(Boolean) as string[];
     const usedFromOtherDays: Record<string, number> = {};
     for (const p of otherDayProposals) {
       if (!p.authorizationId) continue;
@@ -591,7 +587,7 @@ async function main() {
     });
 
     // Run day scheduler
-    const dayResult = await runScheduler({
+    await runScheduler({
       ...dayInput,
       clients: dayClients,
       targetDate: cancelDay,
@@ -666,7 +662,6 @@ async function main() {
     // 4. Unrealistic session: proposed slot starts before 7am or ends after 8pm
     for (const dp of dayProposalsAfter) {
       const startH = parseInt(localHHMM(dp.startTime).split(":")[0], 10);
-      const endH   = Math.ceil(dp.endTime.getTime() / 3_600_000) % 24;
       const endHLocal = parseInt(localHHMM(dp.endTime).split(":")[0], 10);
       if (startH < 7)  weirdBehaviors.push(`EARLY SESSION: proposal at ${localHHMM(dp.startTime)} for ${clientNameMap[dp.clientId ?? ""]}`);
       if (endHLocal > 20) weirdBehaviors.push(`LATE SESSION: proposal ends ${localHHMM(dp.endTime)} for ${clientNameMap[dp.clientId ?? ""]}`);
@@ -855,7 +850,6 @@ async function main() {
   console.log(`  Avg system recovery rate:     ${avgRecoveryRate.toFixed(0)}%`);
 
   // Final assessment
-  const isEffective = avgRecoveryRate >= 60 && complianceIssues === 0;
   console.log(`\n  Overall Assessment:`);
   if (avgRecoveryRate >= 80 && complianceIssues === 0) {
     console.log(`  ✅ STRONG — Auto-schedule recovers ${avgRecoveryRate.toFixed(0)}% of cancelled hours with no compliance violations.`);

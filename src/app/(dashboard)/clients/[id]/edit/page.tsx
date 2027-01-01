@@ -3,7 +3,6 @@ import { prisma } from "@/lib/prisma";
 import { getClientById } from "@/lib/queries/clients";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { ClientForm } from "@/components/clients/ClientForm";
-import { ClientAvailabilityPanel } from "@/components/clients/ClientAvailabilityPanel";
 
 interface EditClientPageProps {
   params: Promise<{ id: string }>;

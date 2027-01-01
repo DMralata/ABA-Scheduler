@@ -36,13 +36,15 @@ function getTextColor(pct: number): string {
 }
 
 export function EfficiencyBar({ centerId, currentDate, refreshKey }: EfficiencyBarProps) {
-  const [data, setData] = useState<EfficiencyData | null>(null);
-  const [loading, setLoading] = useState(false);
+  // Each response is stored with the request it answers. "Loading" is simply
+  // "the stored answer is not for the current request", which also means a
+  // slow response for a previous date can never overwrite the current one.
+  const requestKey = centerId ? `${centerId}|${currentDate.toISOString()}|${refreshKey}` : null;
+  const [result, setResult] = useState<{ key: string; data: EfficiencyData | null } | null>(null);
 
   useEffect(() => {
-    if (!centerId) return;
-
-    setLoading(true);
+    if (!centerId || !requestKey) return;
+    let cancelled = false;
     const params = new URLSearchParams({
       date: currentDate.toISOString(),
       centerId,
@@ -50,10 +52,13 @@ export function EfficiencyBar({ centerId, currentDate, refreshKey }: EfficiencyB
 
     fetch(`/api/schedule/efficiency?${params}`)
       .then((r) => r.json())
-      .then((d: EfficiencyData) => setData(d))
-      .catch(() => setData(null))
-      .finally(() => setLoading(false));
-  }, [centerId, currentDate, refreshKey]);
+      .then((d: EfficiencyData) => { if (!cancelled) setResult({ key: requestKey, data: d }); })
+      .catch(() => { if (!cancelled) setResult({ key: requestKey, data: null }); });
+    return () => { cancelled = true; };
+  }, [centerId, currentDate, requestKey]);
+
+  const loading = requestKey !== null && result?.key !== requestKey;
+  const data = result?.key === requestKey ? result.data : null;
 
   if (!centerId || loading || !data) {
     return (

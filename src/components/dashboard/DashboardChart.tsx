@@ -116,16 +116,6 @@ function fmtHours(h: number): string {
   return `${hrs}h ${min}m`;
 }
 
-function mergeCancellationField<K extends string>(
-  buckets: Bucket[],
-  key: K
-): K extends "topClientCancellations" | "topProviderCancellations"
-  ? { name: string; count: number }[]
-  : { reason: string; clientCount: number; providerCount: number }[] {
-  // Not used directly — kept for reference
-  return [] as never;
-}
-
 // Merge top-N lists across buckets into a combined sorted list (top 5)
 function mergeTopList(buckets: Bucket[], field: "topClientCancellations" | "topProviderCancellations") {
   const map: Record<string, number> = {};

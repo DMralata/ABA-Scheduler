@@ -65,14 +65,6 @@ function sessionHoursFromDates(start: Date, end: Date): number {
   return (end.getTime() - start.getTime()) / 3_600_000;
 }
 
-function hr(mins: number): string {
-  return (mins / 60).toFixed(1) + "h";
-}
-
-function pct(n: number): string {
-  return n.toFixed(0) + "%";
-}
-
 function bar(pct: number, width = 10): string {
   const filled = Math.min(width, Math.round(pct / 10));
   return "█".repeat(filled) + "░".repeat(width - filled);
@@ -427,8 +419,7 @@ function computeScore(
   proposals: SchedulerOutput["proposals"],
   skipReasons: Record<string, string>,
   clients: SchedulerClient[],
-  providers: SchedulerProvider[],
-  label: string
+  providers: SchedulerProvider[]
 ): ScenarioScore {
   const clientMap = new Map(clients.map(c => [c.id, c]));
   const providerMap = new Map(providers.map(p => [p.id, p]));
@@ -1054,7 +1045,6 @@ async function main() {
 
   // ── Load context ────────────────────────────────────────────────────────────
   const ctx = await loadDBContext(targetDateObj);
-  const weekDateStr = localDate(ctx.weekOf);
   const weekDays: Array<{ date: string; dow: DayOfWeek }> = WEEKDAYS.map((dow, i) => ({
     dow,
     date: localDate(new Date(ctx.weekOf.getTime() + i * 86_400_000)),
@@ -1076,7 +1066,7 @@ async function main() {
 
   const s01Input = buildWeekInput(ctx);
   const s01Result = optimize(s01Input, createWorkingState());
-  const s01Score = computeScore(s01Result.proposals, s01Result.skipReasons, ctx.clients, ctx.providers, "S01");
+  const s01Score = computeScore(s01Result.proposals, s01Result.skipReasons, ctx.clients, ctx.providers);
   const { findings: s01Findings, passed: s01Passed } = runInvariantChecks("S01", s01Result.proposals, ctx.clients, ctx.providers);
 
   printScore(s01Score);
@@ -1128,7 +1118,7 @@ async function main() {
   }));
   const s02Input = buildWeekInput(ctx, { clients: s02Clients });
   const s02Result = optimize(s02Input, createWorkingState());
-  const s02Score = computeScore(s02Result.proposals, s02Result.skipReasons, s02Clients, ctx.providers, "S02");
+  const s02Score = computeScore(s02Result.proposals, s02Result.skipReasons, s02Clients, ctx.providers);
   const { findings: s02Findings } = runInvariantChecks("S02", s02Result.proposals, s02Clients, ctx.providers);
 
   printScore(s02Score);
@@ -1159,7 +1149,7 @@ async function main() {
     targetDate: wednesdayDate,
   });
   const s03Result = optimize(s03Input, createWorkingState());
-  const s03Score = computeScore(s03Result.proposals, s03Result.skipReasons, ctx.clients, ctx.providers, "S03");
+  const s03Score = computeScore(s03Result.proposals, s03Result.skipReasons, ctx.clients, ctx.providers);
   const { findings: s03Findings, passed: s03Passed } = runInvariantChecks(
     "S03", s03Result.proposals, ctx.clients, ctx.providers, { notBefore: wednesdayDate }
   );
@@ -1515,7 +1505,7 @@ async function main() {
   );
   const s10Input = buildWeekInput(ctx, { clients: s10Clients });
   const s10Result = optimize(s10Input, createWorkingState());
-  const s10Score = computeScore(s10Result.proposals, s10Result.skipReasons, s10Clients, ctx.providers, "S10");
+  const s10Score = computeScore(s10Result.proposals, s10Result.skipReasons, s10Clients, ctx.providers);
 
   const expiringClient = s10Clients[0];
   const expiryWarnings = s10Result.warnings.filter(w =>
@@ -1549,7 +1539,7 @@ async function main() {
   const s11Clients = ctx.clients.map(c => ({ ...c, hasPriorWeekHistory: false, historicalProviderIds: [] }));
   const s11Input = buildWeekInput(ctx, { clients: s11Clients });
   const s11Result = optimize(s11Input, createWorkingState());
-  const s11Score = computeScore(s11Result.proposals, s11Result.skipReasons, s11Clients, ctx.providers, "S11");
+  const s11Score = computeScore(s11Result.proposals, s11Result.skipReasons, s11Clients, ctx.providers);
 
   const consistencyDelta = s11Score.consistency - s01Score.consistency;
   const coverageDelta = s11Score.coverage - s01Score.coverage;
@@ -1585,7 +1575,7 @@ async function main() {
   }));
   const s12Input = buildWeekInput(ctx, { clients: s12Clients });
   const s12Result = optimize(s12Input, createWorkingState());
-  const s12Score = computeScore(s12Result.proposals, s12Result.skipReasons, s12Clients, ctx.providers, "S12");
+  const s12Score = computeScore(s12Result.proposals, s12Result.skipReasons, s12Clients, ctx.providers);
 
   printScore(s12Score);
   const vacDelta = s12Score.final - s01Score.final;
@@ -1623,7 +1613,7 @@ async function main() {
 
   const s13Input = buildWeekInput(ctx, { providers: s13Providers });
   const s13Result = optimize(s13Input, createWorkingState());
-  const s13Score = computeScore(s13Result.proposals, s13Result.skipReasons, ctx.clients, s13Providers, "S13");
+  const s13Score = computeScore(s13Result.proposals, s13Result.skipReasons, ctx.clients, s13Providers);
 
   const s13RbtProposals = s13Result.proposals.filter(pr => {
     const p = s13Providers.find(pv => pv.id === pr.providerId);
@@ -1705,7 +1695,7 @@ async function main() {
 
   const s14Input = buildWeekInput(ctx, { providers: s14Providers });
   const s14Result = optimize(s14Input, createWorkingState());
-  const s14Score = computeScore(s14Result.proposals, s14Result.skipReasons, ctx.clients, s14Providers, "S14");
+  const s14Score = computeScore(s14Result.proposals, s14Result.skipReasons, ctx.clients, s14Providers);
 
   // Check for proposals that overlap 12:00–13:00 for RBT providers
   const s14LunchOverlaps = s14Result.proposals.filter(pr => {
@@ -1801,7 +1791,7 @@ async function main() {
     weekMode: true,
   };
   const s15Result = optimize(s15Input, createWorkingState());
-  const s15Score = computeScore(s15Result.proposals, s15Result.skipReasons, s15Clients, s15Providers, "S15");
+  const s15Score = computeScore(s15Result.proposals, s15Result.skipReasons, s15Clients, s15Providers);
 
   const hypotheticalProposals = s15Result.proposals.filter(pr => pr.providerId === hypotheticalId);
   const coverageWhatIfDelta = s15Score.coverage - s01Score.coverage;

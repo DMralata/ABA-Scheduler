@@ -51,8 +51,6 @@ if (!FILE) {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-const norm = (s: string) => s.trim().toLowerCase();
-
 // CentralReach exports occasionally carry mojibake (UTF-8 read as cp1252).
 function cleanName(s: string): string {
   return s
@@ -428,7 +426,7 @@ async function main() {
   }
 
   // ── Roster sync ────────────────────────────────────────────────────────────
-  let deactClients: string[] = [], deactProviders: string[] = [];
+  const deactClients: string[] = [], deactProviders: string[] = [];
   if (SYNC_ROSTER && !DRY) {
     const now = new Date();
     const keepClientIds = new Set(clientDbId.values());

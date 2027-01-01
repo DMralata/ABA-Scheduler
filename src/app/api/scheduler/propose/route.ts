@@ -402,16 +402,6 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  // Day-of-week order used to count how many of a client's availability days
-  // remain in the current week (including today). Used in the sessionHours formula below.
-  const DAY_ORDER: Record<string, number> = {
-    MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7,
-  };
-  const targetDayStr = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    weekday: "long",
-  }).format(targetDateObj).toUpperCase();
-  const targetDayOrder = DAY_ORDER[targetDayStr] ?? 1;
 
   // Over-scheduling buffer: schedule more than the raw authorization to compensate
   // for the client's typical cancellation rate. This ensures net-delivered hours

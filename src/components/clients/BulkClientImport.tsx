@@ -637,6 +637,16 @@ export function BulkClientImport({ open, onClose }: BulkClientImportProps) {
     return Object.keys(newErrors).length === 0 && Object.keys(newAvailErrors).length === 0;
   }, [rows, rowAvailability]);
 
+  const handleClose = useCallback(() => {
+    setRows([emptyRow()]);
+    setErrors({});
+    setExpandedRows(new Set());
+    setRowAvailability({});
+    setAvailErrors({});
+    setImportResult(null);
+    onClose();
+  }, [onClose]);
+
   const handleSubmit = useCallback(async () => {
     if (!validate()) return;
 
@@ -694,17 +704,7 @@ export function BulkClientImport({ open, onClose }: BulkClientImportProps) {
       serverErrors[index] = { externalId: error };
     });
     setErrors(serverErrors);
-  }, [rows, rowAvailability, validate, router]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const handleClose = useCallback(() => {
-    setRows([emptyRow()]);
-    setErrors({});
-    setExpandedRows(new Set());
-    setRowAvailability({});
-    setAvailErrors({});
-    setImportResult(null);
-    onClose();
-  }, [onClose]);
+  }, [rows, rowAvailability, validate, router, handleClose]);
 
   const errorRowCount = Object.values(errors).filter(
     (e) => e && Object.keys(e).length > 0

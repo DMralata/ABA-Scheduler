@@ -219,8 +219,6 @@ export function optimize(
     ? null
     : ((Object.keys(weekDates)[0] ?? null) as DayOfWeek | null);
 
-  const providerCount = input.providers.length;
-
   // Count providers that actually pass all hard constraints for this client.
   // Replaces the old approvedProviderIds.length shortcut, which ignored RBT level,
   // female-only, and Spanish requirements — inflating pool size for constrained clients

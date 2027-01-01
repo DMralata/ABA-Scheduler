@@ -34,12 +34,6 @@ const MIN_SESSION_HOURS = 1.5;
 
 // ─── Utilities ─────────────────────────────────────────────────────────────────
 
-function localDate(d: Date): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: TIMEZONE, year: "numeric", month: "2-digit", day: "2-digit",
-  }).format(d);
-}
-
 function localHHMM(d: Date): string {
   return new Intl.DateTimeFormat("en-GB", {
     timeZone: TIMEZONE, hour: "2-digit", minute: "2-digit", hour12: false,

@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 export const metadata = { title: "Zoom Integration Guide — ABA Scheduler" };
 
 export default function ZoomGuidePage() {
@@ -27,7 +29,7 @@ export default function ZoomGuidePage() {
 
       <h3>Replying to a message (administrators)</h3>
       <ol>
-        <li>Sign in to the ABA Scheduler at <a href="/">the application home page</a>.</li>
+        <li>Sign in to the ABA Scheduler at <Link href="/">the application home page</Link>.</li>
         <li>Open the <strong>Communications</strong> inbox in the left navigation.</li>
         <li>Click on the thread to view the message history.</li>
         <li>Type your reply in the text box and click <strong>Send</strong>. The reply is delivered to the staff member as a Zoom Chat message from the bot.</li>
