@@ -254,3 +254,49 @@ describe("client priority ordering", () => {
     expect(proposals[0].clientId).toBe("c1");
   });
 });
+
+// ─── Distance Feasibility ─────────────────────────────────────────────────────
+
+describe("distance feasibility is enforced on every pass", () => {
+  it("never assigns a HOME client to a provider beyond the 45-minute cap, even on the retry pass", () => {
+    // The only provider is 50 minutes away. The first pass rejects them; the
+    // retry pass used to relax the cap and book them anyway.
+    const client = makeClient({ id: "client-1", preferredLocation: "HOME" });
+    const rbt    = makeRbt({ id: "rbt-far" });
+    const input  = makeInput([client], [rbt], { "rbt-far": { "client-1": 50 } });
+
+    const result = optimize(input, createWorkingState());
+
+    expect(result.proposals).toHaveLength(0);
+    expect(result.totalClientsScheduled).toBe(0);
+  });
+
+  it("still fills the provider when the client is within reach", () => {
+    const client = makeClient({ id: "client-1", preferredLocation: "HOME" });
+    const rbt    = makeRbt({ id: "rbt-near" });
+    const input  = makeInput([client], [rbt], { "rbt-near": { "client-1": 20 } });
+
+    const result = optimize(input, createWorkingState());
+
+    expect(result.proposals).toHaveLength(1);
+    expect(result.proposals[0].providerId).toBe("rbt-near");
+  });
+
+  it("leaves real travel time between back-to-back HOME sessions", () => {
+    // The provider already has client A at home 08:00–10:00. Client B is 40
+    // minutes from A, so B cannot start before 10:40 — not the 15-minute floor.
+    const clientB = makeClient({ id: "client-b", preferredLocation: "HOME" });
+    const rbt = makeRbt({
+      id: "rbt-1",
+      bookedWindows: [{ dayOfWeek: "MONDAY", startTime: "08:00", endTime: "10:00", clientId: "client-a", locationType: "HOME" }],
+    });
+    const drive = { "rbt-1": { "client-b": 10 }, "client-a": { "client-b": 40 }, "client-b": { "client-a": 40 } };
+    const input = makeInput([clientB], [rbt], drive);
+
+    const result = optimize(input, createWorkingState());
+
+    expect(result.proposals).toHaveLength(1);
+    const [h, m] = result.proposals[0].startTime.split(":").map(Number);
+    expect(h * 60 + m).toBeGreaterThanOrEqual(10 * 60 + 40);
+  });
+});

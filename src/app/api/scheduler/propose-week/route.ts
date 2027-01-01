@@ -20,6 +20,7 @@ import { prisma } from "@/lib/prisma";
 import { runScheduler } from "@/lib/scheduler/index";
 import { buildAllDriveTimeMaps } from "@/lib/scheduler/maps";
 import { schoolOriginIdFor, schoolToCenterDistance } from "@/lib/scheduler/schoolLocation";
+import { coordOf, fillUnknownDriveTimes, type Coord } from "@/lib/scheduler/driveEstimate";
 import { getWeekBoundaries } from "@/lib/utils";
 import type { SchedulerClient, SchedulerProvider } from "@/lib/scheduler/types";
 import { resolveSessionLength } from "@/lib/scheduler/sessionLength";
@@ -453,6 +454,29 @@ export async function POST(request: NextRequest) {
     }
   }
 
+
+  // ── Estimate what Maps could not answer ─────────────────────────────────────
+  // Unknown pairs are 0, and the engine reads 0 as "close enough": no 45-minute
+  // cap, only the 15-minute floor between sessions. With Maps down or keyless
+  // that is every pair, and distance stopped constraining assignments at all.
+  // Any pair with coordinates at both ends gets a cautious straight-line estimate.
+  const driveCoords = new Map<string, Coord | null>([
+    [center.id, coordOf(center.latitude, center.longitude)],
+    ...(schoolOriginId ? [[schoolOriginId, coordOf(center.schoolLatitude, center.schoolLongitude)] as [string, Coord | null]] : []),
+    ...rawProviders.map((p) => [p.id, coordOf(p.latitude, p.longitude)] as [string, Coord | null]),
+    ...rawClients.map((c) => [c.id, coordOf(c.latitude, c.longitude)] as [string, Coord | null]),
+  ]);
+  const schedulerClientIds = schedulerClients.map((c) => c.id);
+  const driveTimesEstimated = fillUnknownDriveTimes(
+    driveMinutes,
+    driveCoords,
+    [center.id, ...(schoolOriginId ? [schoolOriginId] : []), ...schedulerProviders.map((p) => p.id), ...schedulerClientIds],
+    schedulerClientIds
+  );
+  if (driveTimesEstimated > 0) {
+    console.log(`[scheduler] ${driveTimesEstimated} drive time(s) estimated from coordinates`);
+  }
+
   // ── Delete proposals + drive time sessions from notBefore forward ────────────
   // Preserves past days and today's already-scheduled sessions before the current
   // time. Only proposals/drive-time sessions at or after notBefore are cleared so
@@ -527,7 +551,14 @@ export async function POST(request: NextRequest) {
 
   const allWarnings = [...result.warnings, ...sessionLengthWarnings];
   if (driveTimeFailed) {
-    allWarnings.push(`Drive time unavailable — Maps API error: ${driveTimeError || "unknown error"}. Sessions scheduled with minimum gap only.`);
+    allWarnings.push(
+      `Drive time unavailable — Maps API error: ${driveTimeError || "unknown error"}. `
+      + (driveTimesEstimated > 0
+        ? `${driveTimesEstimated} drive time(s) were estimated from map coordinates; pairs without coordinates used the minimum gap only.`
+        : "No coordinates to estimate from, so sessions were scheduled with the minimum gap only.")
+    );
+  } else if (driveTimesEstimated > 0) {
+    allWarnings.push(`${driveTimesEstimated} drive time(s) Maps could not return were estimated from map coordinates.`);
   }
 
   const providerAddressMapForWarn = new Map(rawProviders.map((p) => [

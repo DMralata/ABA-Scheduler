@@ -303,7 +303,7 @@ export function optimize(
   }
 
   // ── Helper: attempt to schedule one client ────────────────────────────────────
-  function trySchedule(client: SchedulerClient, relaxDriveTime: boolean): boolean {
+  function trySchedule(client: SchedulerClient): boolean {
     // Cancellation pairing restriction: when a cancellationContext is present,
     // displaced clients (provider-cancelled) can ONLY be matched with freed providers
     // (client-cancelled), and freed providers cannot be used for regular clients.
@@ -353,7 +353,6 @@ export function optimize(
       weekDates,
       input.driveMinutes,
       workingState,
-      relaxDriveTime,
       input.centerId ?? null,
       notBeforeMs,
       input.timezone
@@ -368,7 +367,6 @@ export function optimize(
         weekDates,
         input.driveMinutes,
         workingState,
-        relaxDriveTime,
         input.centerId ?? null,
         notBeforeMs,
         input.timezone
@@ -410,7 +408,6 @@ export function optimize(
     if (client.spanish) constraintNotes.push("Spanish requirement matched");
     if (client.femaleProviderOnly) constraintNotes.push("Female provider requirement met");
     if (provider.position === "BCBA") constraintNotes.push("BCBA assigned as last resort — no eligible RBT or BCaBA available");
-    if (relaxDriveTime) constraintNotes.push("Drive time constraint relaxed (retry pass)");
 
     const locationType = resolvedLocationType;
     const sessionTypeId = input.sessionTypeIds[locationType];
@@ -479,12 +476,15 @@ export function optimize(
           continue;
         }
 
-        const scheduled = trySchedule(client, false);
+        const scheduled = trySchedule(client);
         if (!scheduled) partialFailures.add(client.id);
       }
     }
 
-    // Retry pass: relax drive time for clients that still need days
+    // Retry pass: clients that still need days get another attempt now that the
+    // rest of the week is placed. Distance feasibility is NOT relaxed here — the
+    // 45-minute cap and real between-session drive times still apply. Relaxing
+    // them used to fill schedules with trips a provider could not make in time.
     for (const client of sortedClients) {
       const daysScheduled = workingState.clientScheduledDays.get(client.id)?.size ?? 0;
       if (daysScheduled >= client.daysNeeded) {
@@ -497,13 +497,13 @@ export function optimize(
       const effectiveRemaining = client.approvedWeeklyHours - client.usedHoursThisWeek - inRunHours;
       if (effectiveRemaining < client.sessionHours) continue;
 
-      // Try remaining days with relaxed drive time
+      // Try the remaining days
       const remaining = client.daysNeeded - daysScheduled;
       for (let i = 0; i < remaining; i++) {
         const inRun2 = workingState.clientHoursCommitted.get(client.id) ?? 0;
         const effRem2 = client.approvedWeeklyHours - client.usedHoursThisWeek - inRun2;
         if (effRem2 < client.sessionHours) break;
-        const scheduled = trySchedule(client, true);
+        const scheduled = trySchedule(client);
         if (!scheduled) break; // no more slots — stop retrying
       }
     }
@@ -524,8 +524,8 @@ export function optimize(
       if (daysScheduled < client.daysNeeded) continue;
 
       // Temporarily raise daysNeeded ceiling for this sweep — let the engine schedule more days
-      // up to the client's max available weekdays. Use relaxed drive time so availability
-      // overlap is the only remaining constraint.
+      // up to the client's max available weekdays. Drive feasibility still applies:
+      // an extra session the provider cannot reach in time is not capacity.
       const availableDays = [...new Set(client.availability.map((w) => w.dayOfWeek))].length;
       const originalDaysNeeded = client.daysNeeded;
       client.daysNeeded = availableDays;
@@ -534,7 +534,7 @@ export function optimize(
         const inRun2 = workingState.clientHoursCommitted.get(client.id) ?? 0;
         const effRem2 = client.approvedWeeklyHours - client.usedHoursThisWeek - inRun2;
         if (effRem2 < client.sessionHours) break;
-        const scheduled = trySchedule(client, true);
+        const scheduled = trySchedule(client);
         if (!scheduled) break;
       }
 
@@ -580,13 +580,13 @@ export function optimize(
         continue;
       }
 
-      const scheduled = trySchedule(client, false);
+      const scheduled = trySchedule(client);
       if (!scheduled) failedFirstPass.push(client);
     }
 
     for (const client of failedFirstPass) {
       if (workingState.clientScheduled.has(client.id)) continue;
-      const scheduled = trySchedule(client, true);
+      const scheduled = trySchedule(client);
       if (scheduled) delete skipReasons[client.id];
     }
   }
