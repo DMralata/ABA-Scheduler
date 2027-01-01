@@ -33,7 +33,6 @@ import { getWeekBoundaries } from "../src/lib/utils";
 const prisma = new PrismaClient();
 const CENTER_ID = "cmn56xpu90000wt7v2o7v0jnm";
 const TIMEZONE = "America/New_York";
-const WEEKDAYS: DayOfWeek[] = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
 const DAILY_MAX_HOURS = 8.0;
 const MIN_BILLABLE_HOURS = 1.5;
 
@@ -56,20 +55,8 @@ function localHHMM(d: Date): string {
   }).format(d);
 }
 
-function parseHHMM(t: string): number {
-  const [h, m] = t.split(":").map(Number);
-  return h * 60 + m;
-}
-
 function sessionHours(start: Date, end: Date): number {
   return (end.getTime() - start.getTime()) / 3_600_000;
-}
-
-function fmt12(hhmm: string): string {
-  const [h, m] = hhmm.split(":").map(Number);
-  const period = h < 12 ? "am" : "pm";
-  const h12 = h % 12 === 0 ? 12 : h % 12;
-  return m === 0 ? `${h12}${period}` : `${h12}:${String(m).padStart(2, "0")}${period}`;
 }
 
 function toUtcDate(dateStr: string, localTime: string): Date {
@@ -82,10 +69,6 @@ function toUtcDate(dateStr: string, localTime: string): Date {
   const midnightUtc = new Date(noonUtc.getTime() + offsetMs - 12 * 3_600_000);
   const [h, m] = localTime.split(":").map(Number);
   return new Date(midnightUtc.getTime() + h * 3_600_000 + m * 60_000);
-}
-
-function pick<T>(arr: T[]): T {
-  return arr[Math.floor(Math.random() * arr.length)];
 }
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
@@ -427,19 +410,6 @@ function runDayOptimizer(
 /**
  * Find the best candidate day: most baseline proposals, fewest existing cancellations.
  */
-function pickTargetDay(
-  baselineByDay: Record<string, Array<{ clientId: string; providerId: string; start: string; end: string; startDate: Date; endDate: Date }>>
-): { date: string; dow: DayOfWeek; proposals: typeof baselineByDay[string] } | null {
-  let best: { date: string; dow: DayOfWeek; count: number } | null = null;
-  for (const [date, proposals] of Object.entries(baselineByDay)) {
-    if (!best || proposals.length > best.count) {
-      best = { date, dow: localDayOfWeek(new Date(`${date}T12:00:00Z`)), count: proposals.length };
-    }
-  }
-  if (!best) return null;
-  return { date: best.date, dow: best.dow, proposals: baselineByDay[best.date] };
-}
-
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 async function main() {
@@ -537,21 +507,11 @@ async function main() {
     };
   }
 
-  // Build baseline sessions (all proposals for the primary day = "scheduled sessions")
-  const baselineSessions: CancellationInput[] = primaryDayProposals.map(p =>
-    proposalToInput(p, primaryDateStr, "CLIENT") // cancelledBy doesn't matter here — overridden per scenario
-  );
-
   // ─── Scenario definitions ──────────────────────────────────────────────────
   // Each scenario picks from baselineSessions and assigns cancelledBy per type.
 
   const results: ScenarioResult[] = [];
   let runIndex = 1;
-
-  function buildSession(idx: number, cancelledBy: "CLIENT" | "PROVIDER"): CancellationInput {
-    const p = primaryDayProposals[idx % primaryDayProposals.length];
-    return proposalToInput(p, primaryDateStr, cancelledBy);
-  }
 
   function runScenario(
     type: ScenarioType,
@@ -632,7 +592,6 @@ async function main() {
 
       // Non-cancelled clients should NOT have proposals (no new additions)
       const cancelledClientIds = new Set(cancelled.map(c => c.clientId));
-      const cancelledProviderIds = new Set(cancelled.map(c => c.providerId));
       const uncancelledClientProposals = proposals.filter(p =>
         !displacedSet.has(p.clientId ?? "") && !cancelledClientIds.has(p.clientId ?? "")
       );
@@ -870,7 +829,7 @@ async function main() {
 
       if (providerWithTwoSlots) {
         // True same-provider scenario: provider has 2 sessions
-        const [providerId, pSlots] = providerWithTwoSlots;
+        const [, pSlots] = providerWithTwoSlots;
         // Client A cancels on provider P (P freed), P cancels on client B (B displaced)
         const slotA = pSlots[0];
         const slotB = pSlots[1 % pSlots.length];

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import { Sparkles, ChevronLeft, ChevronRight, Trash2, ChevronDown, BarChart2, Undo2, X, GripVertical, Check } from "lucide-react";
+import { Sparkles, ChevronLeft, ChevronRight, ChevronDown, BarChart2, Undo2, X, GripVertical, Check } from "lucide-react";
 import { WeekAnalysisModal } from "./WeekAnalysisModal";
 import type { AuditData } from "./WeekAnalysisModal";
 import { clearDaySchedule, clearDayUnbillable, clearDayProposals, clearWeekProposals, listPendingProposalsInRange, approveAllProposedSessions } from "@/lib/actions/scheduler";

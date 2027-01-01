@@ -603,7 +603,7 @@ export function ResourceTimeline({ entities, currentDate, timezone, centerId, ac
       .then(r => r.json())
       .then(d => { setFetchError(false); setEvents(d.events ?? []); })
       .catch(() => { setFetchError(true); });
-  }, [currentDate, timezone, refreshKey]);
+  }, [currentDate, timezone, refreshKey, centerId]);
 
   // Global mouse move/up for drag-to-select
   useEffect(() => {
@@ -668,7 +668,7 @@ export function ResourceTimeline({ entities, currentDate, timezone, centerId, ac
     function onUp() {
       // Resize-drag: commit reschedule if the edge actually moved
       if (resizeDragRef.current) {
-        const { sessionId, edge, fixedX, origX, currentX } = resizeDragRef.current;
+        const { sessionId, fixedX, origX, currentX } = resizeDragRef.current;
         resizeDragRef.current = null;
         setMoveDragSel(null);
         setDragAnnotation(null);

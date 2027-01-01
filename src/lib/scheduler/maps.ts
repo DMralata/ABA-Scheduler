@@ -1,6 +1,6 @@
-// Google Maps Distance Matrix helper.
-// Returns drive time in minutes between a set of origins and destinations.
-// Uses the Distance Matrix API (REST) — no extra package required.
+// Google Maps drive-time helper.
+// Returns drive time in minutes between a set of origins and destinations,
+// using the Routes API's computeRouteMatrix (REST) — no extra package required.
 
 interface LatLng {
   lat: number;
@@ -10,7 +10,7 @@ interface LatLng {
 // Accepts either a lat/lng pair or a plain address string.
 // Address strings are geocoded by Google on the fly — more accurate than
 // manually seeded coordinates when addresses are known.
-type Location = LatLng | string;
+export type Location = LatLng | string;
 
 interface DistanceMatrixResult {
   // driveMinutes[originIndex][destinationIndex]
@@ -19,25 +19,65 @@ interface DistanceMatrixResult {
   distanceMeters: number[][];
 }
 
-function formatLocation(loc: Location): string {
-  if (typeof loc === "string") return loc;
-  return `${loc.lat},${loc.lng}`;
+// Routes API (computeRouteMatrix). The legacy Distance Matrix API cannot be
+// enabled on Google Cloud projects created from October 2026 onward, and the
+// project this app now uses is one of those.
+export const ROUTE_MATRIX_URL = "https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix";
+
+// Per-request limits for a DRIVE matrix: at most 625 elements (origins ×
+// destinations), and at most 50 waypoints given as addresses. 25 × 25 stays
+// inside both whatever mix of addresses and coordinates a request holds.
+const MAX_ORIGINS_PER_REQUEST = 25;
+const MAX_DESTS_PER_REQUEST = 25;
+
+type Waypoint =
+  | { waypoint: { address: string } }
+  | { waypoint: { location: { latLng: { latitude: number; longitude: number } } } };
+
+export function toWaypoint(loc: Location): Waypoint {
+  if (typeof loc === "string") return { waypoint: { address: loc } };
+  return { waypoint: { location: { latLng: { latitude: loc.lat, longitude: loc.lng } } } };
 }
 
-const MAPS_API_BASE = "https://maps.googleapis.com/maps/api/distancematrix/json";
+export interface RouteMatrixElement {
+  originIndex?: number;         // omitted when 0 (proto3 default)
+  destinationIndex?: number;    // omitted when 0
+  status?: { code?: number; message?: string };
+  condition?: string;           // "ROUTE_EXISTS" | "ROUTE_NOT_FOUND" | ...
+  distanceMeters?: number;
+  duration?: string;            // e.g. "1234s"
+}
+
+/**
+ * Write one response's elements into the full matrices. An element with an
+ * error status, or without a route, is left at 0 — unknown, which the
+ * routes then try to estimate from coordinates.
+ */
+export function applyRouteMatrixElements(
+  elements: RouteMatrixElement[],
+  originOffset: number,
+  destOffset: number,
+  driveMinutes: number[][],
+  distanceMeters: number[][]
+): void {
+  for (const el of elements) {
+    if (el.status?.code) continue;
+    if (el.condition !== "ROUTE_EXISTS") continue;
+    const seconds = parseFloat((el.duration ?? "").replace(/s$/, ""));
+    if (!Number.isFinite(seconds)) continue;
+    const ri = originOffset + (el.originIndex ?? 0);
+    const ci = destOffset + (el.destinationIndex ?? 0);
+    if (!driveMinutes[ri] || ci >= driveMinutes[ri].length) continue;
+    driveMinutes[ri][ci] = Math.round(seconds / 60);
+    distanceMeters[ri][ci] = el.distanceMeters ?? 0;
+  }
+}
 
 /**
  * Fetches drive times for all origin→destination pairs, batching as needed.
  * Returns a 2D matrix where result[i][j] = minutes from origins[i] to destinations[j].
  *
- * Falls back to 0 for any element that fails (e.g. no route found).
- *
- * Google Distance Matrix limits per call:
- *   - Max 25 origins
- *   - Max 25 destinations
- *   - Max 100 elements (origins × destinations)
- * All three are enforced — the element limit is the binding constraint for
- * typical runs where destinations ~= 17 clients → max 5 origins per call.
+ * Any pair without a route stays 0 (unknown).
  */
 export async function getDriveTimeMatrix(
   origins: Location[],
@@ -52,17 +92,6 @@ export async function getDriveTimeMatrix(
     return { driveMinutes: [], distanceMeters: [] };
   }
 
-  // Google Distance Matrix API hard limits per request.
-  const MAX_ORIGINS = 25;
-  const MAX_DESTS = 25;
-  const MAX_ELEMENTS = 100;
-
-  // Compute effective chunk sizes so that origChunk × destChunk ≤ MAX_ELEMENTS.
-  // We fix the destination chunk size first (capped at MAX_DESTS), then derive
-  // the maximum origin chunk size from the element budget.
-  const destChunkSize = Math.min(MAX_DESTS, destinations.length);
-  const origChunkSize = Math.min(MAX_ORIGINS, Math.floor(MAX_ELEMENTS / destChunkSize));
-
   const driveMinutes: number[][] = Array.from({ length: origins.length }, () =>
     new Array(destinations.length).fill(0)
   );
@@ -70,62 +99,47 @@ export async function getDriveTimeMatrix(
     new Array(destinations.length).fill(0)
   );
 
-  type MatrixResponse = {
-    status: string;
-    error_message?: string;
-    rows: Array<{
-      elements: Array<{
-        status: string;
-        duration: { value: number }; // seconds
-        distance: { value: number }; // meters
-      }>;
-    }>;
-  };
+  let requests = 0, routed = 0;
+  for (let originStart = 0; originStart < origins.length; originStart += MAX_ORIGINS_PER_REQUEST) {
+    const originChunk = origins.slice(originStart, originStart + MAX_ORIGINS_PER_REQUEST);
 
-  for (let originStart = 0; originStart < origins.length; originStart += origChunkSize) {
-    const originChunk = origins.slice(originStart, originStart + origChunkSize);
+    for (let destStart = 0; destStart < destinations.length; destStart += MAX_DESTS_PER_REQUEST) {
+      const destChunk = destinations.slice(destStart, destStart + MAX_DESTS_PER_REQUEST);
 
-    for (let destStart = 0; destStart < destinations.length; destStart += destChunkSize) {
-      const destChunk = destinations.slice(destStart, destStart + destChunkSize);
-
-      // Build the URL manually so the | separator between addresses is NOT percent-encoded.
-      // Google's Distance Matrix API expects literal | as the separator — if it arrives
-      // as %7C (what URLSearchParams produces), Google treats the whole string as a single
-      // address and returns NOT_FOUND for every element.
-      // Each individual address is percent-encoded to handle spaces, commas, etc.
-      const encodedOrig = originChunk.map(loc => encodeURIComponent(formatLocation(loc))).join("|");
-      const encodedDest = destChunk.map(loc => encodeURIComponent(formatLocation(loc))).join("|");
-      const rawUrl = `${MAPS_API_BASE}?origins=${encodedOrig}&destinations=${encodedDest}&mode=driving&key=${apiKey}`;
-      const maskedUrl = `${MAPS_API_BASE}?origins=${encodedOrig}&destinations=${encodedDest}&mode=driving&key=***`;
-
-      console.log(`[maps] GET ${maskedUrl}`);
-      const res = await fetch(rawUrl);
-      if (!res.ok) {
-        throw new Error(`Google Maps API error: ${res.status} ${res.statusText}`);
-      }
-
-      const data = (await res.json()) as MatrixResponse;
-      console.log(`[maps] status=${data.status}, rows=${data.rows?.length}${data.error_message ? `, error=${data.error_message}` : ""}`);
-
-      if (data.status !== "OK") {
-        throw new Error(`Google Maps Distance Matrix status: ${data.status}${data.error_message ? ` — ${data.error_message}` : ""}`);
-      }
-
-      data.rows.forEach((row, rowIdx) => {
-        row.elements.forEach((el, colIdx) => {
-          const ri = originStart + rowIdx;
-          const ci = destStart + colIdx;
-          console.log(`[maps]   [${ri}][${ci}] status=${el.status} duration=${el.status === "OK" ? Math.round(el.duration.value / 60) + "min" : "n/a"} distance=${el.status === "OK" ? el.distance?.value + "m" : "n/a"}`);
-          if (el.status === "OK") {
-            driveMinutes[ri][ci] = Math.round(el.duration.value / 60);
-            distanceMeters[ri][ci] = el.distance?.value ?? 0;
-          }
-          // else leave as 0 — unknown drive time, scheduler will treat as co-located
-        });
+      // The key travels in a header, so nothing secret ends up in a logged URL.
+      const res = await fetch(ROUTE_MATRIX_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Goog-Api-Key": apiKey,
+          "X-Goog-FieldMask": "originIndex,destinationIndex,status,condition,distanceMeters,duration",
+        },
+        body: JSON.stringify({
+          origins: originChunk.map(toWaypoint),
+          destinations: destChunk.map(toWaypoint),
+          travelMode: "DRIVE",
+          // Scheduling is for future days, so live traffic is not the point,
+          // and traffic-unaware requests are billed at the basic rate.
+          routingPreference: "TRAFFIC_UNAWARE",
+        }),
       });
+      requests++;
+
+      if (!res.ok) {
+        const detail = await res.text().catch(() => "");
+        throw new Error(`Google Routes API error: ${res.status} ${res.statusText}${detail ? ` — ${detail.slice(0, 300)}` : ""}`);
+      }
+
+      const elements = (await res.json()) as RouteMatrixElement[];
+      if (!Array.isArray(elements)) {
+        throw new Error("Google Routes API returned an unexpected response (not an array)");
+      }
+      routed += elements.filter((e) => e.condition === "ROUTE_EXISTS" && !e.status?.code).length;
+      applyRouteMatrixElements(elements, originStart, destStart, driveMinutes, distanceMeters);
     }
   }
 
+  console.log(`[maps] Routes API: ${requests} request(s), ${routed}/${origins.length * destinations.length} pairs routed`);
   return { driveMinutes, distanceMeters };
 }
 

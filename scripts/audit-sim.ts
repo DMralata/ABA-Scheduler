@@ -41,10 +41,6 @@ function parseHHMM(t: string) {
   const [h, m] = t.split(":").map(Number);
   return h * 60 + m;
 }
-function bar(pct: number, width = 10): string {
-  const filled = Math.round(Math.min(pct, 100) / 10);
-  return "█".repeat(filled) + "░".repeat(width - filled);
-}
 function fmt(n: number): string { return n.toFixed(1); }
 
 // ─── Simulation metrics ────────────────────────────────────────────────────────
@@ -481,7 +477,6 @@ async function main() {
   console.log(`${"RBT".padEnd(22)} ${"BASELINE".padEnd(14)} ${"SIM A (60%)".padEnd(14)} ${"Delta"}`);
   console.log(`${"─".repeat(22)} ${"─".repeat(14)} ${"─".repeat(14)} ${"─".repeat(10)}`);
 
-  const baselineRbtMap = new Map(baseline.rbtStats.map(r => [r.name, r]));
   const simARbtMap = new Map(simA.rbtStats.map(r => [r.name, r]));
 
   for (const rb of baseline.rbtStats.sort((a, b) => a.name.localeCompare(b.name))) {

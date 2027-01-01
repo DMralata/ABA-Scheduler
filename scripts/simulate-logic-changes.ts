@@ -896,8 +896,6 @@ async function main() {
   const bFC = clientMetrics.filter((m) => m.baseCoverage >= 90).length;
   const pFC = clientMetrics.filter((m) => m.propCoverage >= 90).length;
 
-  const bScore = computeScore(baseline.proposals.length, bConsist, baseTotalHours, bFC, clientMetrics.length, bTotalSched, totalAvail);
-  const pScore = computeScore(proposed.proposals.length, pConsist, propTotalHours, pFC, clientMetrics.length, pFillTotal, totalAvail);
   // pFillTotal already computed above as percentage — adjust for computeScore
   const bScoreCalc = computeScore(baseline.proposals.length, bConsist, baseTotalHours, bFC, clientMetrics.length, bTotalSched, totalAvail);
   const pScoreCalc = computeScore(proposed.proposals.length, pConsist, propTotalHours, pFC, clientMetrics.length, pTotalSched, totalAvail);

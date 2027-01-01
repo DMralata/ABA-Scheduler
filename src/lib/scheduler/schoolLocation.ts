@@ -10,7 +10,7 @@ export function schoolOriginIdFor(centerId: string | null): string | null {
 }
 
 // Great-circle distance in meters between two lat/lng points.
-function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+export function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const R = 6_371_000;
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1);

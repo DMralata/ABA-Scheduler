@@ -9,7 +9,6 @@ import {
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from "@/components/ui/select";
 import { cancelSession, cancelRestOfDay } from "@/lib/actions/cancellations";
 import { removeSession, uncancelSession } from "@/lib/actions/sessions";
