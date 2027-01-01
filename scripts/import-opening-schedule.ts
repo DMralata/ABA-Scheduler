@@ -30,6 +30,7 @@
 import { PrismaClient } from "@prisma/client";
 import type { DayOfWeek } from "@prisma/client";
 import * as XLSX from "xlsx";
+import * as fs from "fs";
 import * as path from "path";
 
 const prisma = new PrismaClient();
@@ -55,6 +56,12 @@ const ROSTER_SHEETS = (arg("roster-sheets") ?? SHEET).split(",").map((x) => x.tr
 
 if (!FILE || !WEEK || !/^\d{4}-\d{2}-\d{2}$/.test(WEEK)) {
   console.error('Usage: npx tsx scripts/import-opening-schedule.ts --file <xlsx> --week YYYY-MM-DD [--sheet "7-13"] [--dry-run]');
+  process.exit(1);
+}
+// Every day is placed as an offset from --week, so a non-Monday shifts the
+// whole imported week onto the wrong dates without any other sign of trouble.
+if (new Date(`${WEEK}T12:00:00Z`).getUTCDay() !== 1) {
+  console.error(`--week must be a Monday; ${WEEK} is not.`);
   process.exit(1);
 }
 
@@ -229,7 +236,7 @@ interface Block {
 }
 
 async function main() {
-  const wb = XLSX.read(require("fs").readFileSync(path.resolve(FILE!)), { type: "buffer" });
+  const wb = XLSX.read(fs.readFileSync(path.resolve(FILE!)), { type: "buffer" });
   const grid = readGrid(wb, SHEET);
   if (!grid) { console.error(`Sheet "${SHEET}" not found. Available: ${wb.SheetNames.join(", ")}`); process.exit(1); }
 
@@ -339,7 +346,13 @@ async function main() {
       ? candidates.find((x: { id: string; lastName: string }) => x.lastName.toUpperCase().startsWith(p.lastInitial!))
       : (dupFirst
           ? candidates.find((x: { id: string; lastName: string }) => x.lastName === "(Imported)")
-          : candidates.length === 1 ? candidates[0] : candidates[0]);
+          : candidates[0]);
+    if (match && !p.lastInitial && !dupFirst && candidates.length > 1) {
+      // Several active providers share this first name and the sheet gives no
+      // initial to tell them apart. Still the first one, as before, but said
+      // out loud: their sessions may belong to someone else.
+      console.warn(`  ⚠ Ambiguous provider "${p.first}" (${candidates.length} active matches: ${candidates.map((x: { lastName: string }) => x.lastName).join(", ")}) — using ${match.lastName}. Add a last initial in the sheet if that is wrong.`);
+    }
     if (match) { providerByKey.set(key, match); continue; }
     createdProviders.push(p.lastInitial ? `${p.first} ${p.lastInitial}.` : p.first);
     if (!DRY) {
@@ -367,7 +380,13 @@ async function main() {
 
   for (const [key, c] of uniqueClients) {
     const candidates = await prisma.client.findMany({
-      where: { firstName: { equals: c.first, mode: "insensitive" }, terminationDate: null },
+      // Same definition of "active" as the roster sync below: a termination
+      // date still in the future is active. Matching only null here created a
+      // duplicate of every client with an upcoming end date.
+      where: {
+        firstName: { equals: c.first, mode: "insensitive" },
+        OR: [{ terminationDate: null }, { terminationDate: { gt: new Date() } }],
+      },
       select: { id: true, lastName: true },
     });
     const match = c.lastInitial
@@ -430,6 +449,23 @@ async function main() {
       if (overlap.clientId !== client.id) {
         console.warn(`  ⚠ SKIPPED (provider already booked with a different client: "${overlap.name}") — ${blockLabel(b)}`);
       }
+      continue;
+    }
+
+    // The provider check alone let the same client be booked twice at once —
+    // a re-run after a sheet edit moved them to another provider, or a sheet
+    // that lists them in two columns.
+    const clientOverlap = await prisma.session.findFirst({
+      where: {
+        clientId: client.id,
+        status: { in: ["SCHEDULED", "IN_PROGRESS"] },
+        AND: [{ startTime: { lt: endTime } }, { endTime: { gt: startTime } }],
+      },
+      select: { id: true },
+    });
+    if (clientOverlap) {
+      skippedOverlap++;
+      console.warn(`  ⚠ SKIPPED (client already booked at this time with another provider) — ${blockLabel(b)}`);
       continue;
     }
 
