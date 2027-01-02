@@ -337,7 +337,10 @@ export async function uncancelSession(id: string): Promise<ActionResult<void>> {
 
   const session = await prisma.session.findUnique({
     where: { id },
-    select: { id: true, status: true, providerId: true, clientId: true, startTime: true, endTime: true },
+    select: {
+      id: true, status: true, providerId: true, clientId: true, startTime: true, endTime: true,
+      timezone: true, client: { select: { centerId: true } },
+    },
   });
 
   if (!session) return { success: false, error: "Session not found." };
@@ -359,13 +362,21 @@ export async function uncancelSession(id: string): Promise<ActionResult<void>> {
   // this client whose date range covers the session's start time. Prefer one
   // matching the restored session-type's service code; fall back to any active
   // auth if no service-code match exists.
+  //
+  // Auth dates are calendar dates stored as UTC midnight, so compare against
+  // the session's local calendar date — comparing the start time itself drops
+  // the auth on its last day (a 9 AM session is after midnight of the end date).
+  const restoreTimezone = await resolveTimezone(session.timezone, session.client?.centerId ?? null);
+  const sessionDay = new Date(`${new Intl.DateTimeFormat("en-CA", {
+    timeZone: restoreTimezone, year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(session.startTime)}T00:00:00.000Z`);
   let restoredAuthorizationId: string | null = null;
   if (session.clientId) {
     const candidateAuths = await prisma.authorization.findMany({
       where: {
         clientId: session.clientId,
-        startDate: { lte: session.startTime },
-        endDate: { gte: session.startTime },
+        startDate: { lte: sessionDay },
+        endDate: { gte: sessionDay },
       },
       select: { id: true, serviceCode: true, startDate: true },
       orderBy: { startDate: "desc" },
@@ -375,6 +386,40 @@ export async function uncancelSession(id: string): Promise<ActionResult<void>> {
       ? candidateAuths.find((a) => a.serviceCode === wantedCode)
       : null;
     restoredAuthorizationId = (matched ?? candidateAuths[0])?.id ?? null;
+  }
+
+  // Restoring puts the session's hours back on the client's authorization. If a
+  // make-up was booked elsewhere in the week meanwhile, that can take the week
+  // past the authorized hours — refuse instead of silently overbooking.
+  // Fill-ins in this exact slot are deleted below, so they don't count.
+  if (session.clientId && restoredAuthorizationId) {
+    const authorization = await prisma.authorization.findUnique({
+      where: { id: restoredAuthorizationId },
+      select: { approvedHoursPerWeek: true },
+    });
+    const { weekStart, weekEnd } = getWeekBoundaries(session.startTime, restoreTimezone);
+    const weekSessions = await prisma.session.findMany({
+      where: {
+        clientId: session.clientId,
+        authorizationId: restoredAuthorizationId,
+        billable: true,
+        status: { in: ["SCHEDULED", "IN_PROGRESS", "COMPLETED"] },
+        id: { not: id },
+        AND: [{ startTime: { lt: weekEnd } }, { endTime: { gt: weekStart } }],
+      },
+      select: { status: true, startTime: true, endTime: true },
+    });
+    const hoursOf = (x: { startTime: Date; endTime: Date }) => (x.endTime.getTime() - x.startTime.getTime()) / 3_600_000;
+    const kept = weekSessions.filter(
+      (x) => !(x.status === "SCHEDULED" && x.startTime < session.endTime && x.endTime > session.startTime)
+    );
+    const total = kept.reduce((t, x) => t + hoursOf(x), 0) + hoursOf(session);
+    if (authorization && total > authorization.approvedHoursPerWeek + 1e-9) {
+      return {
+        success: false,
+        error: `Restoring this session would bring the client's weekly hours to ${total.toFixed(1)}, over their authorized ${authorization.approvedHoursPerWeek} hours/week. Cancel or shorten a make-up session first.`,
+      };
+    }
   }
 
   // Remove any proposals or sessions that filled the freed slot while this session
@@ -620,6 +665,8 @@ export async function rescheduleSession(
       sessionTypeId: true,
       timezone: true,
       locationType: true,
+      startTime: true,
+      endTime: true,
     },
   });
 
@@ -797,6 +844,8 @@ export async function rescheduleSession(
         });
       });
 
+      await removeStaleDriveTime(session, startTime, endTime);
+
       await writeAuditLog({
         action: "UPDATE",
         resourceType: "Session",
@@ -844,6 +893,26 @@ export async function rescheduleSession(
   revalidatePath("/schedule");
   revalidatePath("/schedule/propose");
   return { success: true, data: updated, warnings: [] };
+}
+
+// Drive Time blocks sit flush against the session they lead to or from. When a
+// move changes that edge, the block no longer connects to anything and would
+// sit on the provider's calendar holding time — remove it, as cancelSession
+// does. An edge that didn't move keeps its block.
+async function removeStaleDriveTime(
+  before: { providerId: string | null; startTime: Date; endTime: Date },
+  newStart: Date,
+  newEnd: Date
+) {
+  if (!before.providerId) return;
+  const edges = [
+    ...(before.startTime.getTime() !== newStart.getTime() ? [{ endTime: before.startTime }] : []),
+    ...(before.endTime.getTime() !== newEnd.getTime() ? [{ startTime: before.endTime }] : []),
+  ];
+  if (edges.length === 0) return;
+  await prisma.session.deleteMany({
+    where: { providerId: before.providerId, status: "SCHEDULED", sessionType: { name: "Drive Time" }, OR: edges },
+  });
 }
 
 // ─── Remove Session (Hard Delete) ─────────────────────────────────────────────

@@ -691,6 +691,7 @@ export async function POST(request: NextRequest) {
       (s): s is typeof s & { providerId: string } =>
         s.clientId !== null &&
         s.providerId !== null &&
+        s.status !== "CANCELLED" && // a cancelled visit needs no drive to or from it
         s.locationType === "HOME" &&
         s.startTime >= targetDayStart &&
         s.startTime < targetDayEnd
