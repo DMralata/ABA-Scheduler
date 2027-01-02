@@ -87,7 +87,7 @@ export async function bookMakeupSession(
     });
 
     if (!reschedResult.success) {
-      return { success: false, error: reschedResult.error };
+      return { success: false, error: withReasons(reschedResult) };
     }
 
     revalidatePath("/schedule");
@@ -113,9 +113,15 @@ export async function bookMakeupSession(
   });
 
   if (!bookResult.success) {
-    return { success: false, error: bookResult.error };
+    return { success: false, error: withReasons(bookResult) };
   }
 
   revalidatePath("/schedule");
   return { success: true };
+}
+
+// "Session failed validation." alone doesn't say what to fix — append the
+// specific rule(s) the make-up broke.
+function withReasons(r: { error: string; failures?: Array<{ reason: string }> }): string {
+  return r.failures?.length ? `${r.error} ${r.failures.map((f) => f.reason).join(" ")}` : r.error;
 }

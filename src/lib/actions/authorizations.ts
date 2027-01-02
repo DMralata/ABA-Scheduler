@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { AuthorizationSchema, UpdateAuthorizationSchema } from "@/lib/schemas/authorization";
 import type { AuthorizationInput, UpdateAuthorizationInput } from "@/lib/schemas/authorization";
 import { writeAuditLog } from "@/lib/audit";
+import { requireUser } from "@/lib/auth";
 
 // ─── Response Types ───────────────────────────────────────────────────────────
 
@@ -16,6 +17,9 @@ type ActionResult<T> =
 export async function createAuthorization(
   input: AuthorizationInput
 ): Promise<ActionResult<{ id: string }>> {
+  const auth = await requireUser();
+  if (!auth.ok) return { success: false, error: auth.error };
+
   const parsed = AuthorizationSchema.safeParse(input);
   if (!parsed.success) {
     return { success: false, error: parsed.error.issues[0].message };
@@ -50,6 +54,9 @@ export async function updateAuthorization(
   id: string,
   input: UpdateAuthorizationInput
 ): Promise<ActionResult<{ id: string }>> {
+  const auth = await requireUser();
+  if (!auth.ok) return { success: false, error: auth.error };
+
   const parsed = UpdateAuthorizationSchema.safeParse(input);
   if (!parsed.success) {
     return { success: false, error: parsed.error.issues[0].message };
@@ -83,6 +90,9 @@ export async function updateAuthorization(
 // Only allowed if no sessions are linked to it.
 
 export async function deleteAuthorization(id: string): Promise<ActionResult<void>> {
+  const auth = await requireUser();
+  if (!auth.ok) return { success: false, error: auth.error };
+
   const existing = await prisma.authorization.findUnique({
     where: { id },
     select: { id: true, clientId: true, _count: { select: { sessions: true } } },

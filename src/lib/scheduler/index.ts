@@ -281,9 +281,13 @@ export async function runScheduler(input: SchedulerInput): Promise<SchedulerOutp
   // "allDetails" combines:
   //   - savedDetails: all proposals created in this run (HOME + CENTER)
   //   - existingHomeSessions: APPROVED/SCHEDULED HOME sessions from prior runs
+  //
+  // Only gaps next to a proposal from THIS run get a new block. A gap between
+  // two sessions that were already booked got its block when they were booked;
+  // re-creating it on every run stacked duplicate Drive Time on the provider.
   const allDetails = [
-    ...savedDetails,
-    ...(input.existingHomeSessions ?? []).map((s) => ({ ...s, locationType: "HOME" as const })),
+    ...savedDetails.map((d) => ({ ...d, isNew: true })),
+    ...(input.existingHomeSessions ?? []).map((s) => ({ ...s, locationType: "HOME" as const, isNew: false })),
   ];
 
   // Drive-time inserts use the same batch pattern as proposals — the prior per-pair
@@ -334,6 +338,8 @@ export async function runScheduler(input: SchedulerInput): Promise<SchedulerOutp
         const isSchoolToHome = fromLoc === "SCHOOL" && toLoc === "HOME";
         const isSchoolToCenter = fromLoc === "SCHOOL" && toLoc === "CENTER";
         const isCenterToSchool = fromLoc === "CENTER" && toLoc === "SCHOOL";
+
+        if (!from.isNew && !to.isNew) continue;
 
         // Only insert if there is actually a gap between the two sessions
         if (from.endTime >= to.startTime) continue;
@@ -433,6 +439,23 @@ export async function runScheduler(input: SchedulerInput): Promise<SchedulerOutp
         });
       }
     }
+  }
+
+  // Skip blocks the provider already has (same start), e.g. from an earlier run
+  // that proposed the same pair.
+  if (driveTimeBatch.length > 0) {
+    const existingDrive = await prisma.session.findMany({
+      where: {
+        sessionTypeId: input.driveTimeSessionTypeId!,
+        status: "SCHEDULED",
+        OR: driveTimeBatch.map((d) => ({ providerId: d.providerId, startTime: d.startTime })),
+      },
+      select: { providerId: true, startTime: true },
+    });
+    const taken = new Set(existingDrive.map((d) => `${d.providerId}|${d.startTime.getTime()}`));
+    const fresh = driveTimeBatch.filter((d) => !taken.has(`${d.providerId}|${d.startTime.getTime()}`));
+    driveTimeBatch.length = 0;
+    driveTimeBatch.push(...fresh);
   }
 
   if (driveTimeBatch.length > 0) {

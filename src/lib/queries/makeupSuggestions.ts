@@ -115,7 +115,8 @@ export async function getMakeupSuggestions(
   const session = await prisma.session.findUnique({
     where: { id: cancelledSessionId },
     include: {
-      sessionType: { select: { billable: true, requiresBcba: true } },
+      sessionType: { select: { name: true, billable: true, requiresBcba: true } },
+      provider: { select: { position: true } },
       client: {
         include: {
           availability: true,
@@ -136,7 +137,23 @@ export async function getMakeupSuggestions(
   // Makeup suggestions are only relevant for direct therapy — billable RBT-eligible
   // sessions. BCBA-only or non-billable session types (supervision, lunch, drive
   // time, etc.) should not surface makeup notifications or dropdowns.
-  if (!session.sessionType.billable || session.sessionType.requiresBcba) return null;
+  //
+  // cancelSession re-types a cancelled session as "Cancellation" (non-billable),
+  // so the original type is gone by the time suggestions are requested. A
+  // cancelled session with an RBT was direct therapy; book its make-up as
+  // Direct Therapy (Home for home visits). A BCBA's was supervision — no make-up.
+  let makeupSessionTypeId = session.sessionTypeId;
+  if (session.sessionType.name === "Cancellation") {
+    if (!session.provider || session.provider.position !== "RBT") return null;
+    const direct = await prisma.sessionType.findFirst({
+      where: { name: session.locationType === "HOME" ? "Direct Therapy Home" : "Direct Therapy" },
+      select: { id: true },
+    }) ?? await prisma.sessionType.findFirst({ where: { name: "Direct Therapy" }, select: { id: true } });
+    if (!direct) return null;
+    makeupSessionTypeId = direct.id;
+  } else if (!session.sessionType.billable || session.sessionType.requiresBcba) {
+    return null;
+  }
   const client = session.client;
   const maskClient = await getClientNameMasker();
   const maskedClientName = `${maskClient(client.firstName)} ${maskClient(client.lastName)}`;
@@ -150,8 +167,13 @@ export async function getMakeupSuggestions(
   // ── 2. Authorization headroom ──────────────────────────────────────────────
   const { weekStart, weekEnd } = getWeekBoundaries(session.startTime, timezone);
 
+  // Auth dates are calendar dates stored as UTC midnight — compare by the
+  // session's local date so a session on the auth's last day still matches.
+  const sessionDay = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(session.startTime);
   const activeAuth = client.authorizations.find(
-    (a) => a.startDate <= session.startTime && a.endDate >= session.startTime
+    (a) => a.startDate.toISOString().slice(0, 10) <= sessionDay && a.endDate.toISOString().slice(0, 10) >= sessionDay
   );
   if (!activeAuth) return null;
 
@@ -224,7 +246,7 @@ export async function getMakeupSuggestions(
       cancelledHours,
       cancelledDurationMins,
       authHeadroom,
-      sessionTypeId: session.sessionTypeId,
+      sessionTypeId: makeupSessionTypeId,
       locationType: session.locationType ?? null,
       timezone,
       centerId: client.centerId ?? null,
@@ -284,7 +306,12 @@ export async function getMakeupSuggestions(
     prisma.session.findMany({
       where: {
         providerId: { in: providerIds },
-        status: { in: ["SCHEDULED", "IN_PROGRESS"] },
+        // A provider's own call-out still blocks their time — the booking
+        // check (getProviderSessionOverlap) refuses it, so don't suggest it.
+        OR: [
+          { status: { in: ["SCHEDULED", "IN_PROGRESS"] } },
+          { status: "CANCELLED", cancelledBy: "PROVIDER" },
+        ],
         startTime: { gte: weekStart, lt: weekEnd },
       },
       select: { providerId: true, startTime: true, endTime: true, clientId: true, locationType: true },
@@ -323,7 +350,7 @@ export async function getMakeupSuggestions(
 
   // Load the client's confirmed sessions AND proposals for the rest of this week.
   const clientRemainingDates = remainingDays.map((d) => d.dateStr);
-  const [clientWeekSessions, clientWeekProposalsList] = await Promise.all([
+  const [clientWeekSessions, clientWeekProposalsList, clientCancelledWeek] = await Promise.all([
     prisma.session.findMany({
       where: {
         clientId: client.id,
@@ -339,6 +366,17 @@ export async function getMakeupSuggestions(
         startTime: { gte: weekStart, lt: weekEnd },
       },
       select: { startTime: true, endTime: true, providerId: true },
+    }),
+    // Times the client said they can't make still block them — the booking
+    // check (getClientSessionOverlap) refuses them, so don't suggest them.
+    prisma.session.findMany({
+      where: {
+        clientId: client.id,
+        status: "CANCELLED",
+        cancelledBy: "CLIENT",
+        startTime: { gte: weekStart, lt: weekEnd },
+      },
+      select: { startTime: true, endTime: true },
     }),
   ]);
 
@@ -371,6 +409,11 @@ export async function getMakeupSuggestions(
   for (const { day, dateStr } of remainingDays) {
     if (authHeadroomMins < MIN_SUGGESTION_MINS) break;
     if (!clientRemainingDates.includes(dateStr)) continue;
+    // A make-up can only go on a day an authorization covers (the auth may end mid-week).
+    const covered = client.authorizations.some(
+      (a) => a.startDate.toISOString().slice(0, 10) <= dateStr && a.endDate.toISOString().slice(0, 10) >= dateStr
+    );
+    if (!covered) continue;
 
     const clientWindows = client.availability
       .filter((w) => w.dayOfWeek === day)
@@ -400,9 +443,16 @@ export async function getMakeupSuggestions(
       return sStr === dateStr;
     });
 
+    const clientCancelledToday = clientCancelledWeek.filter((s) =>
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
+      }).format(s.startTime) === dateStr
+    );
+
     const clientSessionsBlockedToday = [
       ...clientSessionsToday.map(toMinInterval),
       ...clientProposalsToday.map(toMinInterval),
+      ...clientCancelledToday.map(toMinInterval),
     ];
 
     const clientFree = subtractIntervals(clientWindows, [...clientBlocksToday, ...clientSessionsBlockedToday]);
@@ -585,7 +635,7 @@ export async function getMakeupSuggestions(
     cancelledHours,
     cancelledDurationMins,
     authHeadroom,
-    sessionTypeId: session.sessionTypeId,
+    sessionTypeId: makeupSessionTypeId,
     locationType: session.locationType ?? null,
     timezone,
     centerId: client.centerId ?? null,

@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { writeAuditLog } from "@/lib/audit";
 import { requireUser } from "@/lib/auth";
+import { uncancelSession } from "@/lib/actions/sessions";
 
 type ActionResult<T> =
   | { success: true; data: T }
@@ -283,8 +284,9 @@ export async function cancelRestOfDay(
 
 // ─── Remove Block ─────────────────────────────────────────────────────────────
 // Deletes a ProviderBlock or ClientBlock. If restoreSessions is true, also
-// flips any CANCELLED sessions within that block's date window back to SCHEDULED
-// (using Direct Therapy as the session type, same as uncancelSession).
+// restores the sessions that block's rest-of-day cancellation cancelled, each
+// through uncancelSession — so each gets its authorization re-linked and is
+// refused if restoring it would go over the client's weekly authorized hours.
 
 export async function removeBlock(
   blockId: string,
@@ -293,15 +295,6 @@ export async function removeBlock(
 ): Promise<ActionResult<{ restoredCount: number }>> {
   const auth = await requireUser();
   if (!auth.ok) return { success: false, error: auth.error };
-
-  const directTherapyType = await prisma.sessionType.findFirst({
-    where: { name: "Direct Therapy" },
-    select: { id: true },
-  }) ?? await prisma.sessionType.findFirst({
-    where: { billable: true },
-    orderBy: { createdAt: "asc" },
-    select: { id: true },
-  });
 
   if (party === "PROVIDER") {
     const block = await prisma.providerBlock.findUnique({
@@ -322,22 +315,18 @@ export async function removeBlock(
       });
       const tz = await resolveTimezone(null, provider?.centerId ?? null);
       const { dayStart, dayEnd } = localDayBoundsForBlock(block.date, tz);
-      const result = await prisma.session.updateMany({
-        where: {
-          providerId: block.providerId,
-          status: "CANCELLED",
-          cancelledBy: "PROVIDER",
-          startTime: { gte: dayStart, lt: dayEnd },
-        },
-        data: {
-          status: "SCHEDULED",
-          cancelledBy: null,
-          cancellationReason: null,
-          billable: true,
-          ...(directTherapyType ? { sessionTypeId: directTherapyType.id } : {}),
-        },
-      });
-      restoredCount = result.count;
+      restoredCount = await restoreEach(
+        await prisma.session.findMany({
+          where: {
+            providerId: block.providerId,
+            status: "CANCELLED",
+            cancelledBy: "PROVIDER",
+            startTime: { gte: dayStart, lt: dayEnd },
+          },
+          select: { id: true },
+          orderBy: { startTime: "asc" },
+        })
+      );
     }
 
     await prisma.providerBlock.delete({ where: { id: blockId } });
@@ -367,22 +356,18 @@ export async function removeBlock(
       });
       const tz = await resolveTimezone(null, client?.centerId ?? null);
       const { dayStart, dayEnd } = localDayBoundsForBlock(block.date, tz);
-      const result = await prisma.session.updateMany({
-        where: {
-          clientId: block.clientId,
-          status: "CANCELLED",
-          cancelledBy: "CLIENT",
-          startTime: { gte: dayStart, lt: dayEnd },
-        },
-        data: {
-          status: "SCHEDULED",
-          cancelledBy: null,
-          cancellationReason: null,
-          billable: true,
-          ...(directTherapyType ? { sessionTypeId: directTherapyType.id } : {}),
-        },
-      });
-      restoredCount = result.count;
+      restoredCount = await restoreEach(
+        await prisma.session.findMany({
+          where: {
+            clientId: block.clientId,
+            status: "CANCELLED",
+            cancelledBy: "CLIENT",
+            startTime: { gte: dayStart, lt: dayEnd },
+          },
+          select: { id: true },
+          orderBy: { startTime: "asc" },
+        })
+      );
     }
 
     await prisma.clientBlock.delete({ where: { id: blockId } });
@@ -400,17 +385,22 @@ export async function removeBlock(
   }
 }
 
+async function restoreEach(sessions: Array<{ id: string }>): Promise<number> {
+  let restored = 0;
+  for (const { id } of sessions) {
+    if ((await uncancelSession(id)).success) restored++;
+  }
+  return restored;
+}
+
 // Compute UTC bounds of the local calendar day that block.date represents.
-// block.date is midnight UTC of a "YYYY-MM-DD" derived in the local tz at
-// cancel-rest-of-day time. We re-derive the same local date here and convert
-// it back to a UTC start/end pair for the timezone.
+// block.date is stored as midnight UTC of the local "YYYY-MM-DD" the block was
+// created for, so that date is read straight off the UTC value. (Formatting it
+// in the center's timezone instead gave the previous day anywhere west of UTC,
+// so "restore sessions" never found any.) It is then converted back to a UTC
+// start/end pair for the timezone.
 function localDayBoundsForBlock(blockDate: Date, tz: string): { dayStart: Date; dayEnd: Date } {
-  const localDateStr = new Intl.DateTimeFormat("en-CA", {
-    timeZone: tz,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(blockDate);
+  const localDateStr = blockDate.toISOString().slice(0, 10);
   // Use the noon-UTC anchor pattern to find the UTC offset for this local date.
   const noonUTC = new Date(`${localDateStr}T12:00:00Z`);
   const parts = new Intl.DateTimeFormat("en-US", {
